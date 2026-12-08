@@ -2,12 +2,12 @@
   ros__parameters:
     base_frame_name: "base_footprint"
     bbox_topic_name: "sam3_ros/object_boxes" # yolo: yolo_ros/object_boxes, sam3: sam3_ros/object_boxes
-    cloud_topic_name: "head_camera/depth/color/points"
-    depth_image_topic_name: "head_camera/depth/image_rect_raw"
-    info_topic_name: "head_camera/depth/camera_info"
+    cloud_topic_name: "head_camera/depth/color/points" # point_cloud mode only
+    depth_image_topic_name: "head_camera/aligned_depth_to_color/image_raw" # depth on the color pixel grid
+    info_topic_name: "head_camera/color/camera_info" # point_cloud mode: the cloud's own camera_info
 
     # Options
-    positioning_detection_mode: "point_cloud" # Options: "point_cloud", "fast_point", "depth_image"
+    positioning_detection_mode: "depth_image" # Options: "point_cloud", "fast_point", "depth_image"
     enable_id: false
     enable_auto_rotation: false
 
