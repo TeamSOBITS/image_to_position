@@ -12,6 +12,8 @@
 #include <message_filters/sync_policies/approximate_time.h>
 #include <message_filters/synchronizer.h>
 
+#include <functional>
+
 #include <pcl/point_types.h>
 #include <pcl/search/kdtree.h>
 #include <pcl/segmentation/extract_clusters.h>
@@ -19,6 +21,7 @@
 
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
+#include <sensor_msgs/msg/image.hpp>
 #include <vision_msgs/msg/detection3_d_array.hpp>
 
 #include "sobits_interfaces/msg/detect_mask_array.hpp"
@@ -46,14 +49,28 @@ private:
     sobits_interfaces::msg::DetectMaskArray, 
     sensor_msgs::msg::PointCloud2, 
     sensor_msgs::msg::CameraInfo>;
+  using MaskDepthSyncPolicy = message_filters::sync_policies::ApproximateTime<
+    sobits_interfaces::msg::DetectMaskArray,
+    sensor_msgs::msg::Image,
+    sensor_msgs::msg::CameraInfo>;
+  using MaskPointExtractor = std::function<void(const sobits_interfaces::msg::DetectMask &, PointCloud &)>;
 
   // Callbacks
   void callback_MaskPointCloud(
     const std::shared_ptr<sobits_interfaces::msg::DetectMaskArray> mask_msg,
     const std::shared_ptr<sensor_msgs::msg::PointCloud2> pcl_msg,
     const std::shared_ptr<sensor_msgs::msg::CameraInfo> info_msg);
+  void callback_MaskDepthImage(
+    const std::shared_ptr<sobits_interfaces::msg::DetectMaskArray> mask_msg,
+    const std::shared_ptr<sensor_msgs::msg::Image> img_msg,
+    const std::shared_ptr<sensor_msgs::msg::CameraInfo> info_msg);
 
   // Processing Methods
+  void processMasks(
+    const std::shared_ptr<sobits_interfaces::msg::DetectMaskArray> & mask_msg,
+    const std_msgs::msg::Header & src_header,
+    const std::shared_ptr<sensor_msgs::msg::CameraInfo> & info_msg,
+    const MaskPointExtractor & extract_points);
   vision_msgs::msg::Detection3D processMaskClustering(
     const sobits_interfaces::msg::DetectMask& mask,
     const std::shared_ptr<sensor_msgs::msg::CameraInfo>& info_msg,
@@ -70,7 +87,9 @@ private:
   std::string base_frame_name_;
   std::string mask_topic_name_;
   std::string cloud_topic_name_;
+  std::string depth_topic_name_;
   std::string info_topic_name_;
+  std::string positioning_detection_mode_;
 
   double x_min_, x_max_;
   double y_min_, y_max_;
@@ -89,8 +108,10 @@ private:
 
   std::shared_ptr<message_filters::Subscriber<sobits_interfaces::msg::DetectMaskArray, rclcpp_lifecycle::LifecycleNode>> sub_masks_;
   std::shared_ptr<message_filters::Subscriber<sensor_msgs::msg::PointCloud2, rclcpp_lifecycle::LifecycleNode>>           sub_pcl_;
+  std::shared_ptr<message_filters::Subscriber<sensor_msgs::msg::Image, rclcpp_lifecycle::LifecycleNode>>                 sub_img_;
   std::shared_ptr<message_filters::Subscriber<sensor_msgs::msg::CameraInfo, rclcpp_lifecycle::LifecycleNode>>            sub_info_;
   std::shared_ptr<message_filters::Synchronizer<MaskCloudSyncPolicy>>                                                    sync_point_cloud_;
+  std::shared_ptr<message_filters::Synchronizer<MaskDepthSyncPolicy>>                                                    sync_depth_image_;
 
   pcl::search::KdTree<PointT>::Ptr kdtree_;
   pcl::EuclideanClusterExtraction<PointT> euclid_clustering_;

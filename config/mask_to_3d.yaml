@@ -3,12 +3,12 @@
     base_frame_name: "base_footprint"
     mask_topic_name: "sam3_ros/object_masks"
     cloud_topic_name: "head_camera/depth/color/points"
-    # depth_image_topic_name: "head_camera/depth/image_rect_raw" # TODO: Add depth image option
-    info_topic_name: "head_camera/depth/camera_info"
+    depth_image_topic_name: "head_camera/aligned_depth_to_color/image_raw"
+    info_topic_name: "head_camera/depth/camera_info" # depth_image mode: "head_camera/color/camera_info"
 
-    # Options (TODO)
-    # positioning_detection_mode: "point_cloud" # Options: "point_cloud", "fast_point", "depth_image"
-    # enable_id: false
+    # Options
+    positioning_detection_mode: "point_cloud" # Options: "point_cloud", "depth_image"
+    # enable_id: false (TODO)
 
     # Clipping box parameters (respect to camera frame)
     x_min: 0.0

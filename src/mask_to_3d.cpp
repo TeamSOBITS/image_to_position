@@ -1,6 +1,7 @@
 #include "image_to_position/mask_to_3d.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 #include <pcl_conversions/pcl_conversions.h>
 #include <pcl_ros/transforms.hpp>
@@ -8,6 +9,7 @@
 #include <pcl/common/common.h>
 #include <pcl/common/point_tests.h>
 
+#include "image_to_position/depth_image.hpp"
 #include <tf2/LinearMath/Quaternion.h>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 
@@ -21,7 +23,9 @@ MaskTo3D::MaskTo3D(const rclcpp::NodeOptions & options)
   this->declare_parameter("base_frame_name", "base_footprint");
   this->declare_parameter("mask_topic_name", "/masks_array");
   this->declare_parameter("cloud_topic_name", "/point_cloud");
+  this->declare_parameter("depth_image_topic_name", "/depth_image");
   this->declare_parameter("info_topic_name", "/camera_info");
+  this->declare_parameter("positioning_detection_mode", "point_cloud");
 
   this->declare_parameter("x_min", -10.0);
   this->declare_parameter("x_max", 10.0);
@@ -44,7 +48,14 @@ CallbackReturn MaskTo3D::on_configure(const rclcpp_lifecycle::State &)
   base_frame_name_ = this->get_parameter("base_frame_name").as_string();
   mask_topic_name_ = this->get_parameter("mask_topic_name").as_string();
   cloud_topic_name_ = this->get_parameter("cloud_topic_name").as_string();
+  depth_topic_name_ = this->get_parameter("depth_image_topic_name").as_string();
   info_topic_name_ = this->get_parameter("info_topic_name").as_string();
+  positioning_detection_mode_ = this->get_parameter("positioning_detection_mode").as_string();
+  if (positioning_detection_mode_ != "point_cloud" && positioning_detection_mode_ != "depth_image") {
+    RCLCPP_ERROR(this->get_logger(), "Invalid positioning_detection_mode: %s (point_cloud or depth_image)",
+      positioning_detection_mode_.c_str());
+    return CallbackReturn::FAILURE;
+  }
 
   x_min_ = this->get_parameter("x_min").as_double();
   x_max_ = this->get_parameter("x_max").as_double();
@@ -65,7 +76,9 @@ CallbackReturn MaskTo3D::on_configure(const rclcpp_lifecycle::State &)
 
   RCLCPP_INFO(this->get_logger(), "Base Frame Name: %s", base_frame_name_.c_str());
   RCLCPP_INFO(this->get_logger(), "Mask Topic Name: %s", mask_topic_name_.c_str());
+  RCLCPP_INFO(this->get_logger(), "Positioning Detection Mode: %s", positioning_detection_mode_.c_str());
   RCLCPP_INFO(this->get_logger(), "Cloud Topic Name: %s", cloud_topic_name_.c_str());
+  RCLCPP_INFO(this->get_logger(), "Depth Image Topic Name: %s", depth_topic_name_.c_str());
   RCLCPP_INFO(this->get_logger(), "Info Topic Name: %s", info_topic_name_.c_str());
 
   RCLCPP_INFO(this->get_logger(), "Clipping Bounds:");
@@ -114,14 +127,22 @@ CallbackReturn MaskTo3D::on_activate(const rclcpp_lifecycle::State &)
 
   sub_masks_ = std::make_shared<message_filters::Subscriber<sobits_interfaces::msg::DetectMaskArray,
       rclcpp_lifecycle::LifecycleNode>>(this, mask_topic_name_, sensor_qos);
-  sub_pcl_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::PointCloud2,
-      rclcpp_lifecycle::LifecycleNode>>(this, cloud_topic_name_, sensor_qos);
   sub_info_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::CameraInfo,
       rclcpp_lifecycle::LifecycleNode>>(this, info_topic_name_, sensor_qos);
 
-  sync_point_cloud_ = std::make_shared<message_filters::Synchronizer<MaskCloudSyncPolicy>>(
-    MaskCloudSyncPolicy(200), *sub_masks_, *sub_pcl_, *sub_info_);
-  sync_point_cloud_->registerCallback(&MaskTo3D::callback_MaskPointCloud, this);
+  if (positioning_detection_mode_ == "depth_image") {
+    sub_img_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::Image,
+        rclcpp_lifecycle::LifecycleNode>>(this, depth_topic_name_, sensor_qos);
+    sync_depth_image_ = std::make_shared<message_filters::Synchronizer<MaskDepthSyncPolicy>>(
+      MaskDepthSyncPolicy(200), *sub_masks_, *sub_img_, *sub_info_);
+    sync_depth_image_->registerCallback(&MaskTo3D::callback_MaskDepthImage, this);
+  } else {
+    sub_pcl_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::PointCloud2,
+        rclcpp_lifecycle::LifecycleNode>>(this, cloud_topic_name_, sensor_qos);
+    sync_point_cloud_ = std::make_shared<message_filters::Synchronizer<MaskCloudSyncPolicy>>(
+      MaskCloudSyncPolicy(200), *sub_masks_, *sub_pcl_, *sub_info_);
+    sync_point_cloud_->registerCallback(&MaskTo3D::callback_MaskPointCloud, this);
+  }
 
   return CallbackReturn::SUCCESS;
 }
@@ -134,8 +155,10 @@ CallbackReturn MaskTo3D::on_deactivate(const rclcpp_lifecycle::State &)
   pub_debug_cloud_->on_deactivate();
 
   sync_point_cloud_.reset();
+  sync_depth_image_.reset();
   sub_masks_.reset();
   sub_pcl_.reset();
+  sub_img_.reset();
   sub_info_.reset();
 
   return CallbackReturn::SUCCESS;
@@ -158,8 +181,10 @@ CallbackReturn MaskTo3D::on_shutdown(const rclcpp_lifecycle::State &)
 {
   RCLCPP_INFO(this->get_logger(), "Shutting down MaskTo3D Node...");
   sync_point_cloud_.reset();
+  sync_depth_image_.reset();
   sub_masks_.reset();
   sub_pcl_.reset();
+  sub_img_.reset();
   sub_info_.reset();
   pub_obj_poses_.reset();
   pub_debug_cloud_.reset();
@@ -180,15 +205,76 @@ void MaskTo3D::callback_MaskPointCloud(
   const std::shared_ptr<sensor_msgs::msg::PointCloud2> pcl_msg,
   const std::shared_ptr<sensor_msgs::msg::CameraInfo> info_msg)
 {
+  const std::string grid = pixelGridMismatch(mask_msg->header.frame_id, pcl_msg->header.frame_id,
+    pcl_msg->width, pcl_msg->height, *info_msg);
+  if (!grid.empty()) {RCLCPP_WARN_ONCE(this->get_logger(), "Pixel lookups may hit the wrong points: %s", grid.c_str());}
+
   PointCloud::Ptr cloud_src_optical(new PointCloud());
   pcl::fromROSMsg(*pcl_msg, *cloud_src_optical);
 
+  // Organized cloud: pixel (x, y) is point y * width + x
+  processMasks(mask_msg, pcl_msg->header, info_msg,
+    [&](const sobits_interfaces::msg::DetectMask & mask, PointCloud & out) {
+      for (size_t j = 0; j < mask.pixel_x.size(); ++j) {
+        int index = mask.pixel_y[j] * info_msg->width + mask.pixel_x[j];
+        if (index >= 0 && index < static_cast<int>(cloud_src_optical->points.size())) {
+          const auto & pt = cloud_src_optical->points[index];
+          if (isRealisticPoint(pt)) {
+            out.points.push_back(pt);
+          }
+        }
+      }
+    });
+}
+
+void MaskTo3D::callback_MaskDepthImage(
+  const std::shared_ptr<sobits_interfaces::msg::DetectMaskArray> mask_msg,
+  const std::shared_ptr<sensor_msgs::msg::Image> img_msg,
+  const std::shared_ptr<sensor_msgs::msg::CameraInfo> info_msg)
+{
+  const std::string grid = pixelGridMismatch(mask_msg->header.frame_id, img_msg->header.frame_id,
+    img_msg->width, img_msg->height, *info_msg);
+  if (!grid.empty()) {RCLCPP_WARN_ONCE(this->get_logger(), "Pixel lookups may hit the wrong points: %s", grid.c_str());}
+  if (depthBytesPerPixel(img_msg->encoding) == 0) {
+    RCLCPP_ERROR_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
+      "Unsupported depth image encoding: %s", img_msg->encoding.c_str());
+    return;
+  }
+  const double fx = info_msg->k[0], fy = info_msg->k[4];
+  const double cx = info_msg->k[2], cy = info_msg->k[5];
+  if (fx <= 0.0 || fy <= 0.0) {return;}
+
+  // The mask, depth image and camera info must share one pixel grid (e.g. depth aligned to color)
+  processMasks(mask_msg, img_msg->header, info_msg,
+    [&](const sobits_interfaces::msg::DetectMask & mask, PointCloud & out) {
+      const size_t n = std::min(mask.pixel_x.size(), mask.pixel_y.size());
+      for (size_t j = 0; j < n; ++j) {
+        const int u = mask.pixel_x[j], v = mask.pixel_y[j];
+        const float z = depthAt(*img_msg, u, v);  // NaN outside the image
+        if (!std::isfinite(z) || z <= 0.0f) {continue;}
+        PointT pt;
+        pt.x = static_cast<float>((u - cx) * z / fx);
+        pt.y = static_cast<float>((v - cy) * z / fy);
+        pt.z = z;
+        if (isRealisticPoint(pt)) {
+          out.points.push_back(pt);
+        }
+      }
+    });
+}
+
+void MaskTo3D::processMasks(
+  const std::shared_ptr<sobits_interfaces::msg::DetectMaskArray> & mask_msg,
+  const std_msgs::msg::Header & src_header,
+  const std::shared_ptr<sensor_msgs::msg::CameraInfo> & info_msg,
+  const MaskPointExtractor & extract_points)
+{
   // Lookup TF transform once per callback
   geometry_msgs::msg::TransformStamped transformStamped;
   try {
     transformStamped = tfBuffer_->lookupTransform(
-      base_frame_name_, pcl_msg->header.frame_id,
-      pcl_msg->header.stamp, rclcpp::Duration::from_seconds(0.1));
+      base_frame_name_, src_header.frame_id,
+      src_header.stamp, rclcpp::Duration::from_seconds(0.1));
   } catch (tf2::TransformException & ex) {
     RCLCPP_WARN(this->get_logger(), "TF Error: %s", ex.what());
     return;
@@ -208,20 +294,12 @@ void MaskTo3D::callback_MaskPointCloud(
   for (size_t i = 0; i < mask_msg->masks.size(); i++) {
     mask_cloud_optical->clear();
     mask_cloud_base->clear();
-    mask_cloud_optical->header.frame_id = pcl_msg->header.frame_id;
+    mask_cloud_optical->header.frame_id = src_header.frame_id;
 
     const auto & mask = mask_msg->masks[i];
 
     // Extract points belonging to the mask in the optical frame
-    for (size_t j = 0; j < mask.pixel_x.size(); ++j) {
-      int index = mask.pixel_y[j] * info_msg->width + mask.pixel_x[j];
-      if (index >= 0 && index < static_cast<int>(cloud_src_optical->points.size())) {
-        const auto & pt = cloud_src_optical->points[index];
-        if (isRealisticPoint(pt)) {
-          mask_cloud_optical->points.push_back(pt);
-        }
-      }
-    }
+    extract_points(mask, *mask_cloud_optical);
 
     if (mask_cloud_optical->points.empty()) {continue;}
 
