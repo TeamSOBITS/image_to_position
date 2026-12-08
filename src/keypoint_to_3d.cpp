@@ -341,7 +341,10 @@ void KeypointTo3D::callback_KeyPointCloud(
     const std::shared_ptr<sobits_interfaces::msg::KeyPointArray> pose_2d_array_msg,
     const std::shared_ptr<sensor_msgs::msg::PointCloud2>         pcl_msg,
     const std::shared_ptr<sensor_msgs::msg::CameraInfo>          info_msg) {
-  
+  const std::string grid = pixelGridMismatch(pose_2d_array_msg->header.frame_id, pcl_msg->header.frame_id,
+    pcl_msg->width, pcl_msg->height, *info_msg);
+  if (!grid.empty()) {RCLCPP_WARN_ONCE(this->get_logger(), "Pixel lookups may hit the wrong points: %s", grid.c_str());}
+
   PointCloud::Ptr cloud_src_optical(new PointCloud());
   pcl::fromROSMsg(*pcl_msg, *cloud_src_optical);
 
@@ -364,7 +367,10 @@ void KeypointTo3D::callback_KeyDepthImage(
     const std::shared_ptr<sobits_interfaces::msg::KeyPointArray> pose_2d_array_msg,
     const std::shared_ptr<sensor_msgs::msg::Image>               img_msg,
     const std::shared_ptr<sensor_msgs::msg::CameraInfo>          info_msg) {
-  
+  const std::string grid = pixelGridMismatch(pose_2d_array_msg->header.frame_id, img_msg->header.frame_id,
+    img_msg->width, img_msg->height, *info_msg);
+  if (!grid.empty()) {RCLCPP_WARN_ONCE(this->get_logger(), "Pixel lookups may hit the wrong points: %s", grid.c_str());}
+
   geometry_msgs::msg::TransformStamped transformStamped;
   try {
     transformStamped = tfBuffer_->lookupTransform(

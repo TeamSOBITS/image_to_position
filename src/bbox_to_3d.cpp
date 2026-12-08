@@ -570,6 +570,9 @@ void BboxTo3D::callback_BBoxPointCloud(
     const std::shared_ptr<sensor_msgs::msg::PointCloud2>      pcl_msg,
     const std::shared_ptr<sensor_msgs::msg::CameraInfo>       info_msg) {
 
+  const std::string grid = pixelGridMismatch(bbox_msg->header.frame_id, pcl_msg->header.frame_id,
+    pcl_msg->width, pcl_msg->height, *info_msg);
+  if (!grid.empty()) {RCLCPP_WARN_ONCE(this->get_logger(), "Pixel lookups may hit the wrong points: %s", grid.c_str());}
   PointCloud::Ptr cloud_src_optical(new PointCloud());
   pcl::fromROSMsg(*pcl_msg, *cloud_src_optical);
 
@@ -635,6 +638,9 @@ void BboxTo3D::callback_BBoxDepthImage(
     const std::shared_ptr<sensor_msgs::msg::Image>            img_msg,
     const std::shared_ptr<sensor_msgs::msg::CameraInfo>       info_msg) {
 
+  const std::string grid = pixelGridMismatch(bbox_msg->header.frame_id, img_msg->header.frame_id,
+    img_msg->width, img_msg->height, *info_msg);
+  if (!grid.empty()) {RCLCPP_WARN_ONCE(this->get_logger(), "Pixel lookups may hit the wrong points: %s", grid.c_str());}
   if (!tfBuffer_->canTransform(base_frame_name_, info_msg->header.frame_id, info_msg->header.stamp)) return;
 
   vision_msgs::msg::Detection3DArray object_pose_array;
