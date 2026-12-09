@@ -130,15 +130,15 @@ CallbackReturn BboxTo3D::on_activate(const rclcpp_lifecycle::State &)
   const auto sub_options = overridableQosOptions();
 
   sub_bboxes_ = std::make_shared<message_filters::Subscriber<vision_msgs::msg::Detection2DArray, rclcpp_lifecycle::LifecycleNode>>(this, bbox_topic_name_, detectionQos(), sub_options);
-  sub_pcl_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::PointCloud2, rclcpp_lifecycle::LifecycleNode>>(this, cloud_topic_name_, sensor_qos, sub_options);
-  sub_img_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::Image, rclcpp_lifecycle::LifecycleNode>>(this, depth_topic_name_, sensor_qos, sub_options);
   sub_info_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::CameraInfo, rclcpp_lifecycle::LifecycleNode>>(this, info_topic_name_, sensor_qos, sub_options);
 
   if (positioning_detection_mode_ == "point_cloud" || positioning_detection_mode_ == "fast_point") {
+    sub_pcl_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::PointCloud2, rclcpp_lifecycle::LifecycleNode>>(this, cloud_topic_name_, sensor_qos, sub_options);
     sync_point_cloud_ = std::make_shared<message_filters::Synchronizer<BBoxesCloudSyncPolicy>>(
       BBoxesCloudSyncPolicy(200), *sub_bboxes_, *sub_pcl_, *sub_info_);
     sync_point_cloud_->registerCallback(&BboxTo3D::callback_BBoxPointCloud, this);
   } else if (positioning_detection_mode_ == "depth_image") {
+    sub_img_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::Image, rclcpp_lifecycle::LifecycleNode>>(this, depth_topic_name_, sensor_qos, sub_options);
     sync_depth_image_ = std::make_shared<message_filters::Synchronizer<BBoxesDepthSyncPolicy>>(
       BBoxesDepthSyncPolicy(200), *sub_bboxes_, *sub_img_, *sub_info_);
     sync_depth_image_->registerCallback(&BboxTo3D::callback_BBoxDepthImage, this);
