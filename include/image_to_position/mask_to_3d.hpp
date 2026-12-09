@@ -77,7 +77,7 @@ private:
     PointCloud::Ptr& mask_cloud);
 
   void publishObjectTf(const geometry_msgs::msg::Pose &pose, const std::string &object_id);
-  bool isRealisticPoint(const pcl::PointXYZ& pt) const;
+  bool isInClipBox(const pcl::PointXYZ& pt) const;  // pt in base_frame_name
 
   // Variables
   std::shared_ptr<tf2_ros::Buffer> tfBuffer_;

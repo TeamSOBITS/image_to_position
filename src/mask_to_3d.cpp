@@ -10,6 +10,7 @@
 #include <pcl/common/point_tests.h>
 
 #include "image_to_position/depth_image.hpp"
+#include "image_to_position/point_filters.hpp"
 #include <tf2/LinearMath/Quaternion.h>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 
@@ -192,8 +193,8 @@ CallbackReturn MaskTo3D::on_shutdown(const rclcpp_lifecycle::State &)
   return CallbackReturn::SUCCESS;
 }
 
-bool MaskTo3D::isRealisticPoint(const pcl::PointXYZ & pt) const
-{
+// The clipping box is in base_frame_name (e.g. base_footprint: x forward, y left, z up)
+bool MaskTo3D::isInClipBox(const pcl::PointXYZ& pt) const {
   return pcl::isFinite(pt) &&
          pt.x >= x_min_ && pt.x <= x_max_ &&
          pt.y >= y_min_ && pt.y <= y_max_ &&
@@ -219,7 +220,7 @@ void MaskTo3D::callback_MaskPointCloud(
         int index = mask.pixel_y[j] * info_msg->width + mask.pixel_x[j];
         if (index >= 0 && index < static_cast<int>(cloud_src_optical->points.size())) {
           const auto & pt = cloud_src_optical->points[index];
-          if (isRealisticPoint(pt)) {
+          if (isValidOpticalPoint(pt)) {
             out.points.push_back(pt);
           }
         }
@@ -256,7 +257,7 @@ void MaskTo3D::callback_MaskDepthImage(
         pt.x = static_cast<float>((u - cx) * z / fx);
         pt.y = static_cast<float>((v - cy) * z / fy);
         pt.z = z;
-        if (isRealisticPoint(pt)) {
+        if (isValidOpticalPoint(pt)) {
           out.points.push_back(pt);
         }
       }
@@ -313,6 +314,8 @@ void MaskTo3D::processMasks(
     mask_cloud_base->width = mask_cloud_base->points.size();
     mask_cloud_base->height = 1;
     mask_cloud_base->is_dense = true;
+    filterCloud(*mask_cloud_base, [this](const PointT & p) {return isInClipBox(p);});
+    if (mask_cloud_base->points.empty()) {continue;}
 
     // Process Clustering
     vision_msgs::msg::Detection3D object_pose = processMaskClustering(mask, info_msg,

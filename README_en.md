@@ -123,7 +123,7 @@ For improved performance, you should setup your configuration files located in t
   It is referenced to see the relationship between the image and the point cloud.
 
 - `x_min`, `x_max`, `y_min`, `y_max`, `z_min`, `z_max`:\
-  Define the valid spatial range in the camera optical frame (in meters). This ignores background noise (walls, floors) and drastically improves processing speed.
+  Valid range in `base_frame_name` (in meters), applied after the points are transformed (e.g. `base_footprint`: x forward, y left, z up). Points outside it, such as walls or the floor, are ignored.
 
 - `cluster_tolerance`:\
   This is a threshold value that determines how close a group of points is considered to be the same object.\

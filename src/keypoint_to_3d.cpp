@@ -9,6 +9,7 @@
 #include <sensor_msgs/image_encodings.hpp>
 
 #include "image_to_position/depth_image.hpp"
+#include "image_to_position/point_filters.hpp"
 
 #include <vector>
 #include <algorithm>
@@ -164,8 +165,9 @@ CallbackReturn KeypointTo3D::on_shutdown(const rclcpp_lifecycle::State &)
   return CallbackReturn::SUCCESS;
 }
 
-bool KeypointTo3D::isRealisticPoint(const pcl::PointXYZ& pt) const {
-  return pcl::isFinite(pt) && 
+// The clipping box is in base_frame_name (e.g. base_footprint: x forward, y left, z up)
+bool KeypointTo3D::isInClipBox(const pcl::PointXYZ& pt) const {
+  return pcl::isFinite(pt) &&
          pt.x >= x_min_ && pt.x <= x_max_ && 
          pt.y >= y_min_ && pt.y <= y_max_ && 
          pt.z >= z_min_ && pt.z <= z_max_;
@@ -242,7 +244,7 @@ void KeypointTo3D::processKeysTo3D(
               int n_index = ny * info_msg->width + nx;
               if (n_index < static_cast<int>(cloud_src_optical->points.size())) {
                 const auto& pt = cloud_src_optical->points[n_index];
-                if (isRealisticPoint(pt)) {
+                if (isValidOpticalPoint(pt)) {
                   valid_points.push_back(pt);
                 }
               }
@@ -271,7 +273,7 @@ void KeypointTo3D::processKeysTo3D(
               pt_check.z = d;
               pt_check.x = (nx - cx) * d / fx;
               pt_check.y = (ny - cy) * d / fy;
-              if (isRealisticPoint(pt_check)) {
+              if (isValidOpticalPoint(pt_check)) {
                 valid_points.push_back(pt_check);
               }
             }
@@ -297,9 +299,13 @@ void KeypointTo3D::processKeysTo3D(
         set_tf = true;
       }
 
+      geometry_msgs::msg::PointStamped pt_base;
       if (set_tf) {
-        geometry_msgs::msg::PointStamped pt_base;
         tf2::doTransform(pt_optical, pt_base, transform);
+        set_tf = isInClipBox(PointT(pt_base.point.x, pt_base.point.y, pt_base.point.z));
+      }
+
+      if (set_tf) {
 
         part_pose.position = pt_base.point;
         part_rotate.x = 0.; 
