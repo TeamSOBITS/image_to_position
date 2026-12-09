@@ -11,6 +11,8 @@
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <sensor_msgs/image_encodings.hpp>
 
+#include "image_to_position/depth_image.hpp"
+
 namespace image_to_position
 {
 
@@ -483,44 +485,33 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxDepthImage(
   object_pose.header = info_msg->header;
   object_pose.header.frame_id = base_frame_name_;
 
-  int bytes_per_pixel = img_msg->step / img_msg->width;
   int center_x = static_cast<int>(bbox_msg->bbox.center.position.x);
   int center_y = static_cast<int>(bbox_msg->bbox.center.position.y);
-  int center_index = img_msg->step * center_y + center_x * bytes_per_pixel;
 
   geometry_msgs::msg::Point object_point, object_rotate;
   bool set_tf = false;
 
-  if ((0 <= center_index) && (center_index < static_cast<int>(img_msg->data.size()))) {
-    if (img_msg->encoding == sensor_msgs::image_encodings::TYPE_32FC1) {
-      const float* data = reinterpret_cast<const float*>(&img_msg->data[center_index]);
-      object_point.z = *data;
-    } else if (img_msg->encoding == sensor_msgs::image_encodings::TYPE_16UC1) {
-      const uint16_t* data = reinterpret_cast<const uint16_t*>(&img_msg->data[center_index]);
-      object_point.z = static_cast<float>(*data) / 1000.;
-    } else if (img_msg->encoding == sensor_msgs::image_encodings::TYPE_32SC1) {
-      const int32_t* data = reinterpret_cast<const int32_t*>(&img_msg->data[center_index]);
-      object_point.z = static_cast<float>(*data) / 1000.;
-    } else {
-      RCLCPP_ERROR(this->get_logger(), "Unsupported image encoding: %s", img_msg->encoding.c_str());
-      return object_pose;
-    }
-    if (std::isfinite(object_point.z)) {
-      double fx = info_msg->k[0];
-      double fy = info_msg->k[4];
-      double cx = info_msg->k[2];
-      double cy = info_msg->k[5];
+  if (depthBytesPerPixel(img_msg->encoding) == 0) {
+    RCLCPP_ERROR(this->get_logger(), "Unsupported image encoding: %s", img_msg->encoding.c_str());
+    return object_pose;
+  }
+  object_point.z = depthAt(*img_msg, center_x, center_y);  // NaN outside the image
 
-      PointT pt_check;
-      pt_check.z = object_point.z;
-      pt_check.x = (center_x - cx) * object_point.z / fx;
-      pt_check.y = (center_y - cy) * object_point.z / fy;
+  if (std::isfinite(object_point.z)) {
+    double fx = info_msg->k[0];
+    double fy = info_msg->k[4];
+    double cx = info_msg->k[2];
+    double cy = info_msg->k[5];
 
-      if (isRealisticPoint(pt_check)) {
-        object_point.x = pt_check.x;
-        object_point.y = pt_check.y;
-        set_tf = true;
-      }
+    PointT pt_check;
+    pt_check.z = object_point.z;
+    pt_check.x = (center_x - cx) * object_point.z / fx;
+    pt_check.y = (center_y - cy) * object_point.z / fy;
+
+    if (isRealisticPoint(pt_check)) {
+      object_point.x = pt_check.x;
+      object_point.y = pt_check.y;
+      set_tf = true;
     }
   }
 
@@ -579,6 +570,9 @@ void BboxTo3D::callback_BBoxPointCloud(
     const std::shared_ptr<sensor_msgs::msg::PointCloud2>      pcl_msg,
     const std::shared_ptr<sensor_msgs::msg::CameraInfo>       info_msg) {
 
+  const std::string grid = pixelGridMismatch(bbox_msg->header.frame_id, pcl_msg->header.frame_id,
+    pcl_msg->width, pcl_msg->height, *info_msg);
+  if (!grid.empty()) {RCLCPP_WARN_ONCE(this->get_logger(), "Pixel lookups may hit the wrong points: %s", grid.c_str());}
   PointCloud::Ptr cloud_src_optical(new PointCloud());
   pcl::fromROSMsg(*pcl_msg, *cloud_src_optical);
 
@@ -644,6 +638,9 @@ void BboxTo3D::callback_BBoxDepthImage(
     const std::shared_ptr<sensor_msgs::msg::Image>            img_msg,
     const std::shared_ptr<sensor_msgs::msg::CameraInfo>       info_msg) {
 
+  const std::string grid = pixelGridMismatch(bbox_msg->header.frame_id, img_msg->header.frame_id,
+    img_msg->width, img_msg->height, *info_msg);
+  if (!grid.empty()) {RCLCPP_WARN_ONCE(this->get_logger(), "Pixel lookups may hit the wrong points: %s", grid.c_str());}
   if (!tfBuffer_->canTransform(base_frame_name_, info_msg->header.frame_id, info_msg->header.stamp)) return;
 
   vision_msgs::msg::Detection3DArray object_pose_array;

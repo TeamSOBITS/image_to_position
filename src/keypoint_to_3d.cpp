@@ -8,6 +8,8 @@
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <sensor_msgs/image_encodings.hpp>
 
+#include "image_to_position/depth_image.hpp"
+
 #include <vector>
 #include <algorithm>
 
@@ -252,41 +254,25 @@ void KeypointTo3D::processKeysTo3D(
         double fy = info_msg->k[4];
         double cx = info_msg->k[2];
         double cy = info_msg->k[5];
-        int bytes_per_pixel = img_msg->step / img_msg->width;
+        if (depthBytesPerPixel(img_msg->encoding) == 0) {
+          RCLCPP_ERROR(this->get_logger(), "Unsupported image encoding: %s", img_msg->encoding.c_str());
+          return;
+        }
 
         for (int dy = -patch_radius; dy <= patch_radius; ++dy) {
           for (int dx = -patch_radius; dx <= patch_radius; ++dx) {
             int nx = point_x + dx;
             int ny = point_y + dy;
-            if (nx >= 0 && nx < static_cast<int>(info_msg->width) && ny >= 0 && ny < static_cast<int>(info_msg->height)) {
-              int n_index = img_msg->step * ny + nx * bytes_per_pixel;
-              if (n_index >= static_cast<int>(img_msg->data.size())) continue;
+            const float d = depthAt(*img_msg, nx, ny);  // NaN outside the image
+            const bool valid = std::isfinite(d) && d > 0.01f;
 
-              float d = 0.0;
-              bool valid = false;
-
-              if (img_msg->encoding == sensor_msgs::image_encodings::TYPE_32FC1) {
-                d = *reinterpret_cast<const float*>(&img_msg->data[n_index]);
-                if (std::isfinite(d) && d > 0.01) valid = true;
-              } else if (img_msg->encoding == sensor_msgs::image_encodings::TYPE_16UC1) {
-                d = static_cast<float>(*reinterpret_cast<const uint16_t*>(&img_msg->data[n_index])) / 1000.0f;
-                if (d > 0.01) valid = true;
-              } else if (img_msg->encoding == sensor_msgs::image_encodings::TYPE_32SC1) {
-                d = static_cast<float>(*reinterpret_cast<const int32_t*>(&img_msg->data[n_index])) / 1000.0f;
-                if (d > 0.01) valid = true;
-              } else {
-                RCLCPP_ERROR(this->get_logger(), "Unsupported image encoding: %s", img_msg->encoding.c_str());
-                return;
-              }
-
-              if (valid) {
-                PointT pt_check;
-                pt_check.z = d;
-                pt_check.x = (nx - cx) * d / fx;
-                pt_check.y = (ny - cy) * d / fy;
-                if (isRealisticPoint(pt_check)) {
-                  valid_points.push_back(pt_check);
-                }
+            if (valid) {
+              PointT pt_check;
+              pt_check.z = d;
+              pt_check.x = (nx - cx) * d / fx;
+              pt_check.y = (ny - cy) * d / fy;
+              if (isRealisticPoint(pt_check)) {
+                valid_points.push_back(pt_check);
               }
             }
           }
@@ -355,7 +341,10 @@ void KeypointTo3D::callback_KeyPointCloud(
     const std::shared_ptr<sobits_interfaces::msg::KeyPointArray> pose_2d_array_msg,
     const std::shared_ptr<sensor_msgs::msg::PointCloud2>         pcl_msg,
     const std::shared_ptr<sensor_msgs::msg::CameraInfo>          info_msg) {
-  
+  const std::string grid = pixelGridMismatch(pose_2d_array_msg->header.frame_id, pcl_msg->header.frame_id,
+    pcl_msg->width, pcl_msg->height, *info_msg);
+  if (!grid.empty()) {RCLCPP_WARN_ONCE(this->get_logger(), "Pixel lookups may hit the wrong points: %s", grid.c_str());}
+
   PointCloud::Ptr cloud_src_optical(new PointCloud());
   pcl::fromROSMsg(*pcl_msg, *cloud_src_optical);
 
@@ -378,7 +367,10 @@ void KeypointTo3D::callback_KeyDepthImage(
     const std::shared_ptr<sobits_interfaces::msg::KeyPointArray> pose_2d_array_msg,
     const std::shared_ptr<sensor_msgs::msg::Image>               img_msg,
     const std::shared_ptr<sensor_msgs::msg::CameraInfo>          info_msg) {
-  
+  const std::string grid = pixelGridMismatch(pose_2d_array_msg->header.frame_id, img_msg->header.frame_id,
+    img_msg->width, img_msg->height, *info_msg);
+  if (!grid.empty()) {RCLCPP_WARN_ONCE(this->get_logger(), "Pixel lookups may hit the wrong points: %s", grid.c_str());}
+
   geometry_msgs::msg::TransformStamped transformStamped;
   try {
     transformStamped = tfBuffer_->lookupTransform(
