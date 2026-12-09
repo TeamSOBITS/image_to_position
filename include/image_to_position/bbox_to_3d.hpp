@@ -89,7 +89,7 @@ private:
   std::string generateObjectId(const std::string& base_id, size_t index) const;
   geometry_msgs::msg::Quaternion get_quat_from_euler(const geometry_msgs::msg::Point& rpy);
   void publishObjectTf(const geometry_msgs::msg::Pose &pose, const std::string &object_id);
-  bool isRealisticPoint(const pcl::PointXYZ& pt) const;
+  bool isInClipBox(const pcl::PointXYZ& pt) const;  // pt in base_frame_name
 
   // Variables
   std::shared_ptr<tf2_ros::Buffer> tfBuffer_;

@@ -10,7 +10,7 @@
     positioning_detection_mode: "depth_image" # Options: "point_cloud", "fast_point", "depth_image"
     enable_id: false
 
-    # Clipping box parameters (respect to camera frame)
+    # Clipping box in base_frame_name (base_footprint: x forward, y left, z up) [m]
     x_min: 0.0
     x_max: 2.0
     y_min: -2.0

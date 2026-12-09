@@ -12,6 +12,7 @@
 #include <sensor_msgs/image_encodings.hpp>
 
 #include "image_to_position/depth_image.hpp"
+#include "image_to_position/point_filters.hpp"
 
 namespace image_to_position
 {
@@ -32,8 +33,8 @@ BboxTo3D::BboxTo3D(const rclcpp::NodeOptions & options)
   this->declare_parameter("z_min", -10.0);
   this->declare_parameter("z_max", 10.0);
 
-  this->declare_parameter("cluster_tolerance", 0.01);
-  this->declare_parameter("min_cluster_size", 100);
+  this->declare_parameter("cluster_tolerance", 0.02);
+  this->declare_parameter("min_cluster_size", 10);
   this->declare_parameter("max_cluster_size", 20000);
   this->declare_parameter("noise_point_cloud_range", 0.01);
   this->declare_parameter("positioning_detection_mode", "point_cloud");
@@ -64,6 +65,13 @@ CallbackReturn BboxTo3D::on_configure(const rclcpp_lifecycle::State &)
   noise_point_cloud_range_ = this->get_parameter("noise_point_cloud_range").as_double();
   positioning_detection_mode_ = this->get_parameter("positioning_detection_mode").as_string();
   voxel_leaf_size_ = this->get_parameter("voxel_leaf_size").as_double();
+
+  // Voxel centres sit about one leaf apart, so a tolerance at or below it splits objects into fragments
+  if (cluster_tolerance_ < 2.0 * voxel_leaf_size_) {
+    RCLCPP_WARN(this->get_logger(), "cluster_tolerance %.4f is below 2 x voxel_leaf_size; using %.4f",
+      cluster_tolerance_, 2.0 * voxel_leaf_size_);
+    cluster_tolerance_ = 2.0 * voxel_leaf_size_;
+  }
 
   enable_id_ = this->get_parameter("enable_id").as_bool();
   enable_auto_rotation_ = this->get_parameter("enable_auto_rotation").as_bool();
@@ -189,8 +197,9 @@ CallbackReturn BboxTo3D::on_shutdown(const rclcpp_lifecycle::State &)
   return CallbackReturn::SUCCESS;
 }
 
-bool BboxTo3D::isRealisticPoint(const pcl::PointXYZ& pt) const {
-  return pcl::isFinite(pt) && 
+// The clipping box is in base_frame_name (e.g. base_footprint: x forward, y left, z up)
+bool BboxTo3D::isInClipBox(const pcl::PointXYZ& pt) const {
+  return pcl::isFinite(pt) &&
          pt.x >= x_min_ && pt.x <= x_max_ && 
          pt.y >= y_min_ && pt.y <= y_max_ && 
          pt.z >= z_min_ && pt.z <= z_max_;
@@ -231,14 +240,14 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxClustering(
 
   int center_x = static_cast<int>(bbox_msg->bbox.center.position.x);
   int center_y = static_cast<int>(bbox_msg->bbox.center.position.y);
-  int center_index = info_msg->width * center_y + center_x;
+  int center_index = pixelIndex(center_x, center_y, info_msg->width, info_msg->height);
   
   PointCloud::Ptr point_cloud_bbox_optical(new PointCloud());
   point_cloud_bbox_optical->header.frame_id = cloud_src_optical->header.frame_id;
 
   if ((0 <= center_index) && (center_index < static_cast<int>(cloud_src_optical->points.size()))) {
     const auto& pt = cloud_src_optical->points[center_index];
-    if (isRealisticPoint(pt)) {
+    if (isValidOpticalPoint(pt)) {
       point_cloud_bbox_optical->points.push_back(pt);
     } else return object_pose;
   } else return object_pose;
@@ -266,11 +275,11 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxClustering(
 
         int w = center_x + off.first;
         int h = center_y + off.second;
-        int pt_index = info_msg->width * h + w;
+        int pt_index = pixelIndex(w, h, info_msg->width, info_msg->height);
 
         if (pt_index >= 0 && pt_index < static_cast<int>(cloud_src_optical->points.size())) {
           const auto& pt = cloud_src_optical->points[pt_index];
-          if (isRealisticPoint(pt)) {
+          if (isValidOpticalPoint(pt)) {
             point_cloud_bbox_optical->points.push_back(pt);
           }
         }
@@ -293,6 +302,8 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxClustering(
 
   // Store the transformed center point to use as a distance reference
   PointT reference_center = point_cloud_bbox_base->points[0];
+  if (!isInClipBox(reference_center)) return object_pose;
+  filterCloud(*point_cloud_bbox_base, [this](const PointT& p) {return isInClipBox(p);});
 
   // VoxelGrid filter downsamples density
   PointCloud::Ptr cloud_filtered(new PointCloud());
@@ -343,14 +354,25 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxClustering(
 
   *point_cloud_bbox_base = *best_cluster;
 
+  // Trim the noise margin off the far end, sides and bottom, only on axes thick enough for it:
+  // a face toward the camera has no depth extent, and trimming it always emptied the cloud
+  const float m = noise_point_cloud_range_;
+  Eigen::Vector4f crop_min(min_pt.x(), min_pt.y(), min_pt.z(), 1.0f);
+  Eigen::Vector4f crop_max(max_pt.x(), max_pt.y(), max_pt.z(), 1.0f);
+  if (max_pt.x() - min_pt.x() > m) {crop_max.x() -= m;}
+  if (max_pt.y() - min_pt.y() > 2 * m) {crop_min.y() += m; crop_max.y() -= m;}
+  if (max_pt.z() - min_pt.z() > m) {crop_min.z() += m;}
+
   pcl::CropBox<PointT> cropBox;
-  cropBox.setMin(Eigen::Vector4f(min_pt.x()                           , min_pt.y() + noise_point_cloud_range_, min_pt.z() + noise_point_cloud_range_, 1.0));
-  cropBox.setMax(Eigen::Vector4f(max_pt.x() - noise_point_cloud_range_, max_pt.y() - noise_point_cloud_range_, max_pt.z()                           , 1.0));
+  cropBox.setMin(crop_min);
+  cropBox.setMax(crop_max);
   cropBox.setInputCloud(point_cloud_bbox_base);
   cropBox.filter(*point_cloud_bbox_base);
+  if (point_cloud_bbox_base->points.empty()) {*point_cloud_bbox_base = *best_cluster;}
 
+  // compute3DCentroid leaves the output unset on an empty cloud
   Eigen::Vector4f xyz_centroid;
-  pcl::compute3DCentroid(*point_cloud_bbox_base, xyz_centroid);
+  if (pcl::compute3DCentroid(*point_cloud_bbox_base, xyz_centroid) == 0) return object_pose;
   pcl::getMinMax3D(*point_cloud_bbox_base, min_pt, max_pt);
 
   geometry_msgs::msg::Point object_point, object_rotate;
@@ -406,7 +428,7 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxFastShot(
 
   int center_x = static_cast<int>(bbox_msg->bbox.center.position.x);
   int center_y = static_cast<int>(bbox_msg->bbox.center.position.y);
-  int center_index = info_msg->width * center_y + center_x;
+  int center_index = pixelIndex(center_x, center_y, info_msg->width, info_msg->height);
   
   geometry_msgs::msg::Point object_point, object_rotate;
   bool set_tf = false;
@@ -414,34 +436,27 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxFastShot(
   PointCloud::Ptr single_pt_optical(new PointCloud());
   single_pt_optical->header.frame_id = cloud_src_optical->header.frame_id;
 
-  if ((0 <= center_index) && (center_index < static_cast<int>(cloud_src_optical->points.size()))) {
-    const auto& pt = cloud_src_optical->points[center_index];
-    if (isRealisticPoint(pt)) {
-      single_pt_optical->points.push_back(pt);
-      set_tf = true;
+  // Candidates in order: the center, then the centers of a 3x3 grid over the box
+  auto add_candidate = [&](int index) {
+    if (index >= 0 && index < static_cast<int>(cloud_src_optical->points.size()) &&
+      isValidOpticalPoint(cloud_src_optical->points[index])) {
+      single_pt_optical->points.push_back(cloud_src_optical->points[index]);
     }
-  }
+  };
+  add_candidate(center_index);
 
   int width = static_cast<int>(bbox_msg->bbox.size_x);
   int height = static_cast<int>(bbox_msg->bbox.size_y);
-  
-  for (int row = 0; row < 3 && !set_tf; row++) {
-    for (int col = 0; col < 3 && !set_tf; col++) {
+
+  for (int row = 0; row < 3; row++) {
+    for (int col = 0; col < 3; col++) {
       int sub_center_x = center_x - width / 2 + (col * width / 3) + width / 6;
       int sub_center_y = center_y - height / 2 + (row * height / 3) + height / 6;
-      int sub_index = info_msg->width * sub_center_y + sub_center_x;
-
-      if (sub_index >= 0 && sub_index < static_cast<int>(cloud_src_optical->points.size())) {
-        const auto& pt = cloud_src_optical->points[sub_index];
-        if (isRealisticPoint(pt)) {
-          single_pt_optical->points.push_back(pt);
-          set_tf = true;
-        }
-      }
+      add_candidate(pixelIndex(sub_center_x, sub_center_y, info_msg->width, info_msg->height));
     }
   }
 
-  if (set_tf) {
+  if (!single_pt_optical->points.empty()) {
     single_pt_optical->width = single_pt_optical->points.size();
     single_pt_optical->height = 1;
     single_pt_optical->is_dense = true;
@@ -449,6 +464,17 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxFastShot(
     pcl_ros::transformPointCloud(*single_pt_optical, *point_cloud_bbox_base, transform);
     point_cloud_bbox_base->header.frame_id = base_frame_name_;
 
+    // Keep the first candidate inside the clipping box
+    auto & pts = point_cloud_bbox_base->points;
+    auto first = std::find_if(pts.begin(), pts.end(), [this](const PointT& p) {return isInClipBox(p);});
+    if (first != pts.end()) {
+      pts = {*first};
+      point_cloud_bbox_base->width = 1;
+      set_tf = true;
+    }
+  }
+
+  if (set_tf) {
     object_point.x = point_cloud_bbox_base->points[0].x;
     object_point.y = point_cloud_bbox_base->points[0].y;
     object_point.z = point_cloud_bbox_base->points[0].z;
@@ -508,7 +534,7 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxDepthImage(
     pt_check.x = (center_x - cx) * object_point.z / fx;
     pt_check.y = (center_y - cy) * object_point.z / fy;
 
-    if (isRealisticPoint(pt_check)) {
+    if (isValidOpticalPoint(pt_check)) {
       object_point.x = pt_check.x;
       object_point.y = pt_check.y;
       set_tf = true;
@@ -531,6 +557,7 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxDepthImage(
     try {
       tfBuffer_->transform(object_point_stamped, object_point_stamped, base_frame_name_);
       object_point = object_point_stamped.point;
+      set_tf = isInClipBox(PointT(object_point.x, object_point.y, object_point.z));
     } catch (tf2::TransformException &ex) {set_tf = false;}
   }
 
