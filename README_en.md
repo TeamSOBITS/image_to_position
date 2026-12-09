@@ -107,6 +107,16 @@ For improved performance, you should setup your configuration files located in t
   Based on the information in the BoundingBox, a point cloud is flown to the area.
   At that time, the position is obtained by classifying the point cloud as well as the distance of the object.
 
+- `positioning_detection_mode`:\
+  How pixels are turned into 3D points: `point_cloud` (default; `bbox_to_3d` also has `fast_point`) or `depth_image`.\
+  `point_cloud` looks pixels up in an organized cloud, so the cloud must be on the same pixel grid as the detector's image.\
+  `depth_image` back-projects pixels with a depth image and its camera info.
+  For a RealSense, use `aligned_depth_to_color/image_raw` with `color/camera_info` so that both match the color image the detector sees.
+
+- `depth_image_topic_name`:\
+  Depth image (sensor_msgs/Image, `16UC1` or `32SC1` in mm, `32FC1` in m) used in `depth_image` mode.\
+  Set `info_topic_name` to the camera info of the same image.
+
 - `img_topic_name`:\
   img_topic_name is the topic name of the image for which this image recognition is performed.\
   Specifically, it specifies the name of the topic on which messages of type sensor_msgs/Image are flying.\
