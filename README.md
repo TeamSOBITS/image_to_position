@@ -155,6 +155,16 @@ ros2 lifecycle set /bbox_to_3d activate
   X方向の広がりがZ方向より大きい場合はY軸方向に90°回転，Y方向の広がりがZ方向より大きい場合はX軸に-90°・Y軸に90°回転します．\
   `false` の場合は回転なし（identity）となります．
 
+- `qos_overrides` (サブスクライバのQoS):\
+  検出結果（BBox・マスク・キーポイント）は reliable・depth 10，点群・深度画像・camera info は best effort で購読します．\
+  ROS 2 標準の QoS override で，完全なトピック名ごとに変更できます（例: best effort で配信する検出器の場合）．
+  ```yaml
+  qos_overrides:
+    /sam3_ros/object_masks:
+      subscription:
+        reliability: best_effort
+  ```
+
 <p align="right">(<a href="#readme-top">上に戻る</a>)</p>
 
 

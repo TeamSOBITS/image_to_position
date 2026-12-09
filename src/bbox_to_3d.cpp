@@ -13,6 +13,7 @@
 
 #include "image_to_position/depth_image.hpp"
 #include "image_to_position/point_filters.hpp"
+#include "image_to_position/subscription_qos.hpp"
 
 namespace image_to_position
 {
@@ -125,16 +126,13 @@ CallbackReturn BboxTo3D::on_activate(const rclcpp_lifecycle::State &)
   pub_obj_poses_->on_activate();
   pub_debug_cloud_->on_activate();
 
-  rmw_qos_profile_t sensor_qos = rmw_qos_profile_sensor_data;
+  const rmw_qos_profile_t sensor_qos = rmw_qos_profile_sensor_data;
+  const auto sub_options = overridableQosOptions();
 
-  // Enable IPC explicitly for the subscriber
-  rclcpp::SubscriptionOptions sub_options;
-  sub_options.use_intra_process_comm = rclcpp::IntraProcessSetting::Enable;
-
-  sub_bboxes_ = std::make_shared<message_filters::Subscriber<vision_msgs::msg::Detection2DArray, rclcpp_lifecycle::LifecycleNode>>(this, bbox_topic_name_, sensor_qos);
-  sub_pcl_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::PointCloud2, rclcpp_lifecycle::LifecycleNode>>(this, cloud_topic_name_, sensor_qos);
-  sub_img_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::Image, rclcpp_lifecycle::LifecycleNode>>(this, depth_topic_name_, sensor_qos);
-  sub_info_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::CameraInfo, rclcpp_lifecycle::LifecycleNode>>(this, info_topic_name_, sensor_qos);
+  sub_bboxes_ = std::make_shared<message_filters::Subscriber<vision_msgs::msg::Detection2DArray, rclcpp_lifecycle::LifecycleNode>>(this, bbox_topic_name_, detectionQos(), sub_options);
+  sub_pcl_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::PointCloud2, rclcpp_lifecycle::LifecycleNode>>(this, cloud_topic_name_, sensor_qos, sub_options);
+  sub_img_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::Image, rclcpp_lifecycle::LifecycleNode>>(this, depth_topic_name_, sensor_qos, sub_options);
+  sub_info_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::CameraInfo, rclcpp_lifecycle::LifecycleNode>>(this, info_topic_name_, sensor_qos, sub_options);
 
   if (positioning_detection_mode_ == "point_cloud" || positioning_detection_mode_ == "fast_point") {
     sync_point_cloud_ = std::make_shared<message_filters::Synchronizer<BBoxesCloudSyncPolicy>>(

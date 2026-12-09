@@ -20,3 +20,6 @@
     
     # Point Cloud Processing
     keypoint_patch_size: 5
+
+    # Subscriber QoS: detections reliable, sensors best effort. Override per resolved topic, e.g.
+    # qos_overrides: {/yolo_ros/object_keypoints: {subscription: {reliability: best_effort}}}

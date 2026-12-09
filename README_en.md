@@ -146,6 +146,16 @@ For improved performance, you should setup your configuration files located in t
   In this way, the point cloud can be reduced to a point cloud that covers only a small portion of the object.
   However, be careful not to increase the value too much, as this will remove many points from the object.
 
+- `qos_overrides` (subscriber QoS):\
+  Detections (boxes, masks, keypoints) are subscribed reliable with depth 10, and the cloud, depth image and camera info best effort.\
+  Change them per topic with the standard ROS 2 QoS overrides, using the fully resolved topic name, e.g. for a detector that publishes best effort:
+  ```yaml
+  qos_overrides:
+    /sam3_ros/object_masks:
+      subscription:
+        reliability: best_effort
+  ```
+
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 

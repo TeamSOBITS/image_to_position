@@ -25,3 +25,6 @@
     max_cluster_size: 20000
     noise_point_cloud_range: 0.01
     voxel_leaf_size: 0.01
+
+    # Subscriber QoS: detections reliable, sensors best effort. Override per resolved topic, e.g.
+    # qos_overrides: {/sam3_ros/object_boxes: {subscription: {reliability: best_effort}}}
