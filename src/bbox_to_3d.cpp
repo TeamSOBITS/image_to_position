@@ -347,14 +347,25 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxClustering(
 
   *point_cloud_bbox_base = *best_cluster;
 
+  // Trim the noise margin off the far end, sides and bottom, only on axes thick enough for it:
+  // a face toward the camera has no depth extent, and trimming it always emptied the cloud
+  const float m = noise_point_cloud_range_;
+  Eigen::Vector4f crop_min(min_pt.x(), min_pt.y(), min_pt.z(), 1.0f);
+  Eigen::Vector4f crop_max(max_pt.x(), max_pt.y(), max_pt.z(), 1.0f);
+  if (max_pt.x() - min_pt.x() > m) {crop_max.x() -= m;}
+  if (max_pt.y() - min_pt.y() > 2 * m) {crop_min.y() += m; crop_max.y() -= m;}
+  if (max_pt.z() - min_pt.z() > m) {crop_min.z() += m;}
+
   pcl::CropBox<PointT> cropBox;
-  cropBox.setMin(Eigen::Vector4f(min_pt.x()                           , min_pt.y() + noise_point_cloud_range_, min_pt.z() + noise_point_cloud_range_, 1.0));
-  cropBox.setMax(Eigen::Vector4f(max_pt.x() - noise_point_cloud_range_, max_pt.y() - noise_point_cloud_range_, max_pt.z()                           , 1.0));
+  cropBox.setMin(crop_min);
+  cropBox.setMax(crop_max);
   cropBox.setInputCloud(point_cloud_bbox_base);
   cropBox.filter(*point_cloud_bbox_base);
+  if (point_cloud_bbox_base->points.empty()) {*point_cloud_bbox_base = *best_cluster;}
 
+  // compute3DCentroid leaves the output unset on an empty cloud
   Eigen::Vector4f xyz_centroid;
-  pcl::compute3DCentroid(*point_cloud_bbox_base, xyz_centroid);
+  if (pcl::compute3DCentroid(*point_cloud_bbox_base, xyz_centroid) == 0) return object_pose;
   pcl::getMinMax3D(*point_cloud_bbox_base, min_pt, max_pt);
 
   geometry_msgs::msg::Point object_point, object_rotate;
