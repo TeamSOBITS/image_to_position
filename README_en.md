@@ -128,11 +128,13 @@ For improved performance, you should setup your configuration files located in t
 - `cluster_tolerance`:\
   This is a threshold value that determines how close a group of points is considered to be the same object.\
   When a point cloud is flown into the BoundingBox, it is classified as a single object if the point cloud hits the object and is within the threshold.
-  Therefore, if the threshold is too large, the search area for each point cloud will increase and processing will become slower.
+  Therefore, if the threshold is too large, the search area for each point cloud will increase and processing will become slower.\
+  Clustering runs on the voxel-filtered cloud, so values below 2 x `voxel_leaf_size` are raised to it (smaller values split objects into fragments).
 
 - `min_clusterSize`:\
   This is a threshold value that determines how many or fewer points should be rejected from the object point cloud.\
-  When a point cloud is classified, if the number of points is less than or equal to this threshold, it is considered as noise and rejected.
+  When a point cloud is classified, if the number of points is less than or equal to this threshold, it is considered as noise and rejected.\
+  Points are counted after voxel filtering (one per `voxel_leaf_size` cube), so keep it small: 100 voxels of 5 mm is a 25 cm² surface.
 
 - `max_lusterSize`:\
   Threshold for how many or more point clouds should be rejected from the object's point cloud.\

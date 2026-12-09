@@ -20,8 +20,8 @@
     z_max: 2.0
 
     # Point Cloud Processing
-    cluster_tolerance: 0.01
-    min_cluster_size: 50
+    cluster_tolerance: 0.02 # at least 2 x voxel_leaf_size
+    min_cluster_size: 10 # in voxels: noise floor only, the cluster nearest the box centre is used
     max_cluster_size: 20000
     noise_point_cloud_range: 0.01
     voxel_leaf_size: 0.01

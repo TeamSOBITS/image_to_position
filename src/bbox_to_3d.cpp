@@ -33,8 +33,8 @@ BboxTo3D::BboxTo3D(const rclcpp::NodeOptions & options)
   this->declare_parameter("z_min", -10.0);
   this->declare_parameter("z_max", 10.0);
 
-  this->declare_parameter("cluster_tolerance", 0.01);
-  this->declare_parameter("min_cluster_size", 100);
+  this->declare_parameter("cluster_tolerance", 0.02);
+  this->declare_parameter("min_cluster_size", 10);
   this->declare_parameter("max_cluster_size", 20000);
   this->declare_parameter("noise_point_cloud_range", 0.01);
   this->declare_parameter("positioning_detection_mode", "point_cloud");
@@ -65,6 +65,13 @@ CallbackReturn BboxTo3D::on_configure(const rclcpp_lifecycle::State &)
   noise_point_cloud_range_ = this->get_parameter("noise_point_cloud_range").as_double();
   positioning_detection_mode_ = this->get_parameter("positioning_detection_mode").as_string();
   voxel_leaf_size_ = this->get_parameter("voxel_leaf_size").as_double();
+
+  // Voxel centres sit about one leaf apart, so a tolerance at or below it splits objects into fragments
+  if (cluster_tolerance_ < 2.0 * voxel_leaf_size_) {
+    RCLCPP_WARN(this->get_logger(), "cluster_tolerance %.4f is below 2 x voxel_leaf_size; using %.4f",
+      cluster_tolerance_, 2.0 * voxel_leaf_size_);
+    cluster_tolerance_ = 2.0 * voxel_leaf_size_;
+  }
 
   enable_id_ = this->get_parameter("enable_id").as_bool();
   enable_auto_rotation_ = this->get_parameter("enable_auto_rotation").as_bool();
