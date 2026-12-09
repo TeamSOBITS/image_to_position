@@ -240,7 +240,7 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxClustering(
 
   int center_x = static_cast<int>(bbox_msg->bbox.center.position.x);
   int center_y = static_cast<int>(bbox_msg->bbox.center.position.y);
-  int center_index = info_msg->width * center_y + center_x;
+  int center_index = pixelIndex(center_x, center_y, info_msg->width, info_msg->height);
   
   PointCloud::Ptr point_cloud_bbox_optical(new PointCloud());
   point_cloud_bbox_optical->header.frame_id = cloud_src_optical->header.frame_id;
@@ -275,7 +275,7 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxClustering(
 
         int w = center_x + off.first;
         int h = center_y + off.second;
-        int pt_index = info_msg->width * h + w;
+        int pt_index = pixelIndex(w, h, info_msg->width, info_msg->height);
 
         if (pt_index >= 0 && pt_index < static_cast<int>(cloud_src_optical->points.size())) {
           const auto& pt = cloud_src_optical->points[pt_index];
@@ -428,7 +428,7 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxFastShot(
 
   int center_x = static_cast<int>(bbox_msg->bbox.center.position.x);
   int center_y = static_cast<int>(bbox_msg->bbox.center.position.y);
-  int center_index = info_msg->width * center_y + center_x;
+  int center_index = pixelIndex(center_x, center_y, info_msg->width, info_msg->height);
   
   geometry_msgs::msg::Point object_point, object_rotate;
   bool set_tf = false;
@@ -452,7 +452,7 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxFastShot(
     for (int col = 0; col < 3; col++) {
       int sub_center_x = center_x - width / 2 + (col * width / 3) + width / 6;
       int sub_center_y = center_y - height / 2 + (row * height / 3) + height / 6;
-      add_candidate(info_msg->width * sub_center_y + sub_center_x);
+      add_candidate(pixelIndex(sub_center_x, sub_center_y, info_msg->width, info_msg->height));
     }
   }
 

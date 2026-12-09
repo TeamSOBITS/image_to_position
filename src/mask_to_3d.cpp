@@ -223,8 +223,9 @@ void MaskTo3D::callback_MaskPointCloud(
   // Organized cloud: pixel (x, y) is point y * width + x
   processMasks(mask_msg, pcl_msg->header, info_msg,
     [&](const sobits_interfaces::msg::DetectMask & mask, PointCloud & out) {
-      for (size_t j = 0; j < mask.pixel_x.size(); ++j) {
-        int index = mask.pixel_y[j] * info_msg->width + mask.pixel_x[j];
+      const size_t n = std::min(mask.pixel_x.size(), mask.pixel_y.size());
+      for (size_t j = 0; j < n; ++j) {
+        int index = pixelIndex(mask.pixel_x[j], mask.pixel_y[j], info_msg->width, info_msg->height);
         if (index >= 0 && index < static_cast<int>(cloud_src_optical->points.size())) {
           const auto & pt = cloud_src_optical->points[index];
           if (isValidOpticalPoint(pt)) {
