@@ -109,7 +109,8 @@ ros2 lifecycle set /bbox_to_3d activate
 - `positioning_detection_mode`:\
   画素を3次元座標に変換する方法です．`point_cloud`（デフォルト．`bbox_to_3d` は `fast_point` も可）または `depth_image` を指定します．\
   `point_cloud` は整列点群を画素で参照するため，点群が検出器の画像と同じ画素グリッドである必要があります．\
-  `depth_image` は深度画像とそのカメラ情報で画素を逆投影します．
+  `depth_image` は深度画像とそのカメラ情報で画素を逆投影します．\
+  `bbox_to_3d` では `point_cloud` と `depth_image` はBBox内の点をクラスタリングし，`fast_point`（点群）と `depth_image_fast`（深度画像）は1点のみ使用します（BBox中心，無効ならBBox上の3x3格子の最初の有効点）．\
   RealSenseでは，検出器が見るカラー画像と一致するよう `aligned_depth_to_color/image_raw` と `color/camera_info` を使用してください．
 
 - `depth_image_topic_name`:\
