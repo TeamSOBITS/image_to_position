@@ -11,6 +11,7 @@
 
 #include "image_to_position/depth_image.hpp"
 #include "image_to_position/point_filters.hpp"
+#include "image_to_position/subscription_qos.hpp"
 #include <tf2/LinearMath/Quaternion.h>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 
@@ -127,26 +128,23 @@ CallbackReturn MaskTo3D::on_activate(const rclcpp_lifecycle::State &)
   pub_obj_poses_->on_activate();
   pub_debug_cloud_->on_activate();
 
-  rmw_qos_profile_t sensor_qos = rmw_qos_profile_sensor_data;
-
-  // Enable IPC explicitly for the subscriber
-  rclcpp::SubscriptionOptions sub_options;
-  sub_options.use_intra_process_comm = rclcpp::IntraProcessSetting::Enable;
+  const rmw_qos_profile_t sensor_qos = rmw_qos_profile_sensor_data;
+  const auto sub_options = overridableQosOptions();
 
   sub_masks_ = std::make_shared<message_filters::Subscriber<sobits_interfaces::msg::DetectMaskArray,
-      rclcpp_lifecycle::LifecycleNode>>(this, mask_topic_name_, sensor_qos);
+      rclcpp_lifecycle::LifecycleNode>>(this, mask_topic_name_, detectionQos(), sub_options);
   sub_info_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::CameraInfo,
-      rclcpp_lifecycle::LifecycleNode>>(this, info_topic_name_, sensor_qos);
+      rclcpp_lifecycle::LifecycleNode>>(this, info_topic_name_, sensor_qos, sub_options);
 
   if (positioning_detection_mode_ == "depth_image") {
     sub_img_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::Image,
-        rclcpp_lifecycle::LifecycleNode>>(this, depth_topic_name_, sensor_qos);
+        rclcpp_lifecycle::LifecycleNode>>(this, depth_topic_name_, sensor_qos, sub_options);
     sync_depth_image_ = std::make_shared<message_filters::Synchronizer<MaskDepthSyncPolicy>>(
       MaskDepthSyncPolicy(200), *sub_masks_, *sub_img_, *sub_info_);
     sync_depth_image_->registerCallback(&MaskTo3D::callback_MaskDepthImage, this);
   } else {
     sub_pcl_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::PointCloud2,
-        rclcpp_lifecycle::LifecycleNode>>(this, cloud_topic_name_, sensor_qos);
+        rclcpp_lifecycle::LifecycleNode>>(this, cloud_topic_name_, sensor_qos, sub_options);
     sync_point_cloud_ = std::make_shared<message_filters::Synchronizer<MaskCloudSyncPolicy>>(
       MaskCloudSyncPolicy(200), *sub_masks_, *sub_pcl_, *sub_info_);
     sync_point_cloud_->registerCallback(&MaskTo3D::callback_MaskPointCloud, this);
