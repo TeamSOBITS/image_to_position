@@ -9,6 +9,8 @@
 #include <sensor_msgs/image_encodings.hpp>
 
 #include "image_to_position/depth_image.hpp"
+#include "image_to_position/point_filters.hpp"
+#include "image_to_position/subscription_qos.hpp"
 
 #include <vector>
 #include <algorithm>
@@ -93,22 +95,19 @@ CallbackReturn KeypointTo3D::on_activate(const rclcpp_lifecycle::State &)
   pub_key_3d_->on_activate();
   pub_debug_cloud_->on_activate();
 
-  rmw_qos_profile_t sensor_qos = rmw_qos_profile_sensor_data;
+  const rmw_qos_profile_t sensor_qos = rmw_qos_profile_sensor_data;
+  const auto sub_options = overridableQosOptions();
 
-  // Enable IPC explicitly for the subscriber
-  rclcpp::SubscriptionOptions sub_options;
-  sub_options.use_intra_process_comm = rclcpp::IntraProcessSetting::Enable;
-
-  sub_key_2d_array_ = std::make_shared<message_filters::Subscriber<sobits_interfaces::msg::KeyPointArray, rclcpp_lifecycle::LifecycleNode>>(this, keypoint_2d_topic_name_);
-  sub_pcl_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::PointCloud2, rclcpp_lifecycle::LifecycleNode>>(this, cloud_topic_name_, sensor_qos);
-  sub_img_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::Image, rclcpp_lifecycle::LifecycleNode>>(this, depth_topic_name_, sensor_qos);
-  sub_info_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::CameraInfo, rclcpp_lifecycle::LifecycleNode>>(this, info_topic_name_, sensor_qos);
+  sub_key_2d_array_ = std::make_shared<message_filters::Subscriber<sobits_interfaces::msg::KeyPointArray, rclcpp_lifecycle::LifecycleNode>>(this, keypoint_2d_topic_name_, detectionQos(), sub_options);
+  sub_info_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::CameraInfo, rclcpp_lifecycle::LifecycleNode>>(this, info_topic_name_, sensor_qos, sub_options);
 
   if (positioning_detection_mode_ == "point_cloud") {
+    sub_pcl_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::PointCloud2, rclcpp_lifecycle::LifecycleNode>>(this, cloud_topic_name_, sensor_qos, sub_options);
     sync_point_cloud_ = std::make_shared<message_filters::Synchronizer<KeysCloudSyncPolicy>>(
       KeysCloudSyncPolicy(200), *sub_key_2d_array_, *sub_pcl_, *sub_info_);
     sync_point_cloud_->registerCallback(&KeypointTo3D::callback_KeyPointCloud, this);
   } else if (positioning_detection_mode_ == "depth_image") {
+    sub_img_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::Image, rclcpp_lifecycle::LifecycleNode>>(this, depth_topic_name_, sensor_qos, sub_options);
     sync_depth_image_ = std::make_shared<message_filters::Synchronizer<KeysDepthSyncPolicy>>(
       KeysDepthSyncPolicy(200), *sub_key_2d_array_, *sub_img_, *sub_info_);
     sync_depth_image_->registerCallback(&KeypointTo3D::callback_KeyDepthImage, this);
@@ -164,8 +163,9 @@ CallbackReturn KeypointTo3D::on_shutdown(const rclcpp_lifecycle::State &)
   return CallbackReturn::SUCCESS;
 }
 
-bool KeypointTo3D::isRealisticPoint(const pcl::PointXYZ& pt) const {
-  return pcl::isFinite(pt) && 
+// The clipping box is in base_frame_name (e.g. base_footprint: x forward, y left, z up)
+bool KeypointTo3D::isInClipBox(const pcl::PointXYZ& pt) const {
+  return pcl::isFinite(pt) &&
          pt.x >= x_min_ && pt.x <= x_max_ && 
          pt.y >= y_min_ && pt.y <= y_max_ && 
          pt.z >= z_min_ && pt.z <= z_max_;
@@ -242,7 +242,7 @@ void KeypointTo3D::processKeysTo3D(
               int n_index = ny * info_msg->width + nx;
               if (n_index < static_cast<int>(cloud_src_optical->points.size())) {
                 const auto& pt = cloud_src_optical->points[n_index];
-                if (isRealisticPoint(pt)) {
+                if (isValidOpticalPoint(pt)) {
                   valid_points.push_back(pt);
                 }
               }
@@ -271,7 +271,7 @@ void KeypointTo3D::processKeysTo3D(
               pt_check.z = d;
               pt_check.x = (nx - cx) * d / fx;
               pt_check.y = (ny - cy) * d / fy;
-              if (isRealisticPoint(pt_check)) {
+              if (isValidOpticalPoint(pt_check)) {
                 valid_points.push_back(pt_check);
               }
             }
@@ -297,9 +297,13 @@ void KeypointTo3D::processKeysTo3D(
         set_tf = true;
       }
 
+      geometry_msgs::msg::PointStamped pt_base;
       if (set_tf) {
-        geometry_msgs::msg::PointStamped pt_base;
         tf2::doTransform(pt_optical, pt_base, transform);
+        set_tf = isInClipBox(PointT(pt_base.point.x, pt_base.point.y, pt_base.point.z));
+      }
+
+      if (set_tf) {
 
         part_pose.position = pt_base.point;
         part_rotate.x = 0.; 
