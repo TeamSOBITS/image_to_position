@@ -2,15 +2,15 @@
   ros__parameters:
     base_frame_name: "base_footprint"
     keypoint_topic_name: "yolo_ros/object_keypoints"
-    cloud_topic_name: "head_camera/depth/color/points"
-    depth_image_topic_name: "head_camera/depth/image_rect_raw"
-    info_topic_name: "head_camera/depth/camera_info"
+    cloud_topic_name: "head_camera/depth/color/points" # point_cloud mode only
+    depth_image_topic_name: "head_camera/aligned_depth_to_color/image_raw" # depth on the color pixel grid
+    info_topic_name: "head_camera/color/camera_info" # point_cloud mode: the cloud's own camera_info
 
     # Options
-    positioning_detection_mode: "point_cloud" # Options: "point_cloud", "fast_point", "depth_image"
+    positioning_detection_mode: "depth_image" # patch median: "point_cloud", "depth_image"; keypoint pixel: "point_cloud_fast", "depth_image_fast"
     enable_id: false
 
-    # Clipping box parameters (respect to camera frame)
+    # Clipping box in base_frame_name (base_footprint: x forward, y left, z up) [m]
     x_min: 0.0
     x_max: 2.0
     y_min: -2.0
@@ -19,4 +19,7 @@
     z_max: 2.0
     
     # Point Cloud Processing
-    keypoint_patch_size: 5
+    keypoint_patch_size: 5 # median of a patch this wide [px], grown up to x4 while under half has depth
+
+    # Subscriber QoS: detections reliable, sensors best effort. Override per resolved topic, e.g.
+    # qos_overrides: {/yolo_ros/object_keypoints: {subscription: {reliability: best_effort}}}

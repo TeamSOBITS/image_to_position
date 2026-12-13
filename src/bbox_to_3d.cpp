@@ -1,5 +1,8 @@
 #include "image_to_position/bbox_to_3d.hpp"
 
+#include <algorithm>
+#include <vector>
+
 #include <pcl_conversions/pcl_conversions.h>
 #include <pcl_ros/transforms.hpp>
 #include <pcl/common/impl/centroid.hpp>
@@ -10,6 +13,10 @@
 #include <tf2/LinearMath/Quaternion.h>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <sensor_msgs/image_encodings.hpp>
+
+#include "image_to_position/depth_image.hpp"
+#include "image_to_position/point_filters.hpp"
+#include "image_to_position/subscription_qos.hpp"
 
 namespace image_to_position
 {
@@ -30,8 +37,8 @@ BboxTo3D::BboxTo3D(const rclcpp::NodeOptions & options)
   this->declare_parameter("z_min", -10.0);
   this->declare_parameter("z_max", 10.0);
 
-  this->declare_parameter("cluster_tolerance", 0.01);
-  this->declare_parameter("min_cluster_size", 100);
+  this->declare_parameter("cluster_tolerance", 0.02);
+  this->declare_parameter("min_cluster_size", 10);
   this->declare_parameter("max_cluster_size", 20000);
   this->declare_parameter("noise_point_cloud_range", 0.01);
   this->declare_parameter("positioning_detection_mode", "point_cloud");
@@ -61,7 +68,18 @@ CallbackReturn BboxTo3D::on_configure(const rclcpp_lifecycle::State &)
   max_cluster_size_ = this->get_parameter("max_cluster_size").as_int();
   noise_point_cloud_range_ = this->get_parameter("noise_point_cloud_range").as_double();
   positioning_detection_mode_ = this->get_parameter("positioning_detection_mode").as_string();
+  if (positioning_detection_mode_ == "fast_point") {  // old name, kept so existing configs still run
+    RCLCPP_WARN(this->get_logger(), "positioning_detection_mode 'fast_point' is deprecated; use 'point_cloud_fast'");
+    positioning_detection_mode_ = "point_cloud_fast";
+  }
   voxel_leaf_size_ = this->get_parameter("voxel_leaf_size").as_double();
+
+  // Voxel centres sit about one leaf apart, so a tolerance at or below it splits objects into fragments
+  if (cluster_tolerance_ < 2.0 * voxel_leaf_size_) {
+    RCLCPP_WARN(this->get_logger(), "cluster_tolerance %.4f is below 2 x voxel_leaf_size; using %.4f",
+      cluster_tolerance_, 2.0 * voxel_leaf_size_);
+    cluster_tolerance_ = 2.0 * voxel_leaf_size_;
+  }
 
   enable_id_ = this->get_parameter("enable_id").as_bool();
   enable_auto_rotation_ = this->get_parameter("enable_auto_rotation").as_bool();
@@ -115,22 +133,19 @@ CallbackReturn BboxTo3D::on_activate(const rclcpp_lifecycle::State &)
   pub_obj_poses_->on_activate();
   pub_debug_cloud_->on_activate();
 
-  rmw_qos_profile_t sensor_qos = rmw_qos_profile_sensor_data;
+  const rmw_qos_profile_t sensor_qos = rmw_qos_profile_sensor_data;
+  const auto sub_options = overridableQosOptions();
 
-  // Enable IPC explicitly for the subscriber
-  rclcpp::SubscriptionOptions sub_options;
-  sub_options.use_intra_process_comm = rclcpp::IntraProcessSetting::Enable;
+  sub_bboxes_ = std::make_shared<message_filters::Subscriber<vision_msgs::msg::Detection2DArray, rclcpp_lifecycle::LifecycleNode>>(this, bbox_topic_name_, detectionQos(), sub_options);
+  sub_info_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::CameraInfo, rclcpp_lifecycle::LifecycleNode>>(this, info_topic_name_, sensor_qos, sub_options);
 
-  sub_bboxes_ = std::make_shared<message_filters::Subscriber<vision_msgs::msg::Detection2DArray, rclcpp_lifecycle::LifecycleNode>>(this, bbox_topic_name_, sensor_qos);
-  sub_pcl_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::PointCloud2, rclcpp_lifecycle::LifecycleNode>>(this, cloud_topic_name_, sensor_qos);
-  sub_img_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::Image, rclcpp_lifecycle::LifecycleNode>>(this, depth_topic_name_, sensor_qos);
-  sub_info_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::CameraInfo, rclcpp_lifecycle::LifecycleNode>>(this, info_topic_name_, sensor_qos);
-
-  if (positioning_detection_mode_ == "point_cloud" || positioning_detection_mode_ == "fast_point") {
+  if (positioning_detection_mode_ == "point_cloud" || positioning_detection_mode_ == "point_cloud_fast") {
+    sub_pcl_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::PointCloud2, rclcpp_lifecycle::LifecycleNode>>(this, cloud_topic_name_, sensor_qos, sub_options);
     sync_point_cloud_ = std::make_shared<message_filters::Synchronizer<BBoxesCloudSyncPolicy>>(
       BBoxesCloudSyncPolicy(200), *sub_bboxes_, *sub_pcl_, *sub_info_);
     sync_point_cloud_->registerCallback(&BboxTo3D::callback_BBoxPointCloud, this);
-  } else if (positioning_detection_mode_ == "depth_image") {
+  } else if (positioning_detection_mode_ == "depth_image" || positioning_detection_mode_ == "depth_image_fast") {
+    sub_img_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::Image, rclcpp_lifecycle::LifecycleNode>>(this, depth_topic_name_, sensor_qos, sub_options);
     sync_depth_image_ = std::make_shared<message_filters::Synchronizer<BBoxesDepthSyncPolicy>>(
       BBoxesDepthSyncPolicy(200), *sub_bboxes_, *sub_img_, *sub_info_);
     sync_depth_image_->registerCallback(&BboxTo3D::callback_BBoxDepthImage, this);
@@ -187,8 +202,9 @@ CallbackReturn BboxTo3D::on_shutdown(const rclcpp_lifecycle::State &)
   return CallbackReturn::SUCCESS;
 }
 
-bool BboxTo3D::isRealisticPoint(const pcl::PointXYZ& pt) const {
-  return pcl::isFinite(pt) && 
+// The clipping box is in base_frame_name (e.g. base_footprint: x forward, y left, z up)
+bool BboxTo3D::isInClipBox(const pcl::PointXYZ& pt) const {
+  return pcl::isFinite(pt) &&
          pt.x >= x_min_ && pt.x <= x_max_ && 
          pt.y >= y_min_ && pt.y <= y_max_ && 
          pt.z >= z_min_ && pt.z <= z_max_;
@@ -219,7 +235,7 @@ void BboxTo3D::publishObjectTf(const geometry_msgs::msg::Pose &pose, const std::
 vision_msgs::msg::Detection3D BboxTo3D::processBBoxClustering(
       const std::shared_ptr<vision_msgs::msg::Detection2D> bbox_msg,
       const std::shared_ptr<sensor_msgs::msg::CameraInfo>  info_msg,
-      const PointCloud::Ptr& cloud_src_optical, 
+      const PixelPoint & pixel_point,
       const geometry_msgs::msg::TransformStamped& transform,
       PointCloud::Ptr& point_cloud_bbox_base) {
 
@@ -229,25 +245,23 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxClustering(
 
   int center_x = static_cast<int>(bbox_msg->bbox.center.position.x);
   int center_y = static_cast<int>(bbox_msg->bbox.center.position.y);
-  int center_index = info_msg->width * center_y + center_x;
-  
   PointCloud::Ptr point_cloud_bbox_optical(new PointCloud());
-  point_cloud_bbox_optical->header.frame_id = cloud_src_optical->header.frame_id;
-
-  if ((0 <= center_index) && (center_index < static_cast<int>(cloud_src_optical->points.size()))) {
-    const auto& pt = cloud_src_optical->points[center_index];
-    if (isRealisticPoint(pt)) {
-      point_cloud_bbox_optical->points.push_back(pt);
-    } else return object_pose;
-  } else return object_pose;
+  std::vector<PointT> central;  // points in the box's central third
+  PointT pt;
 
   int width  = static_cast<int>(bbox_msg->bbox.size_x);
   int height = static_cast<int>(bbox_msg->bbox.size_y);
   double theta = bbox_msg->bbox.center.theta;
-  
+
+  if (pixel_point(center_x, center_y, pt)) {
+    point_cloud_bbox_optical->points.push_back(pt);
+    central.push_back(pt);
+  }
+
   for (int iy = 0; iy <= height / 2; iy++) {
     for (int ix = 0; ix <= width / 2; ix++) {
       if (ix == 0 && iy == 0) continue;
+      const bool in_central = ix <= width / 6 && iy <= height / 6;
       
       int dx = ix * std::cos(theta) - iy * std::sin(theta);
       int dy = iy * std::cos(theta) + ix * std::sin(theta);
@@ -264,19 +278,22 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxClustering(
 
         int w = center_x + off.first;
         int h = center_y + off.second;
-        int pt_index = info_msg->width * h + w;
-
-        if (pt_index >= 0 && pt_index < static_cast<int>(cloud_src_optical->points.size())) {
-          const auto& pt = cloud_src_optical->points[pt_index];
-          if (isRealisticPoint(pt)) {
-            point_cloud_bbox_optical->points.push_back(pt);
-          }
+        if (pixel_point(w, h, pt)) {
+          point_cloud_bbox_optical->points.push_back(pt);
+          if (in_central) {central.push_back(pt);}
         }
       }
     }
   }
 
   if (point_cloud_bbox_optical->points.empty()) return object_pose;
+
+  // Pick the cluster against the median-depth point of the central third (or of the whole box), so
+  // a depth hole or a patch of background at the exact centre does not decide it
+  if (central.empty()) {central.assign(point_cloud_bbox_optical->points.begin(), point_cloud_bbox_optical->points.end());}
+  auto mid = central.begin() + central.size() / 2;
+  std::nth_element(central.begin(), mid, central.end(), [](const PointT& a, const PointT& b) {return a.z < b.z;});
+  point_cloud_bbox_optical->points.insert(point_cloud_bbox_optical->points.begin(), *mid);
 
   point_cloud_bbox_optical->width = point_cloud_bbox_optical->points.size();
   point_cloud_bbox_optical->height = 1;
@@ -289,8 +306,10 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxClustering(
   point_cloud_bbox_base->height = 1;
   point_cloud_bbox_base->is_dense = true;
 
-  // Store the transformed center point to use as a distance reference
+  // The reference point (first) after the transform
   PointT reference_center = point_cloud_bbox_base->points[0];
+  if (!isInClipBox(reference_center)) return object_pose;
+  filterCloud(*point_cloud_bbox_base, [this](const PointT& p) {return isInClipBox(p);});
 
   // VoxelGrid filter downsamples density
   PointCloud::Ptr cloud_filtered(new PointCloud());
@@ -341,14 +360,25 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxClustering(
 
   *point_cloud_bbox_base = *best_cluster;
 
+  // Trim the noise margin off the far end, sides and bottom, only on axes thick enough for it:
+  // a face toward the camera has no depth extent, and trimming it always emptied the cloud
+  const float m = noise_point_cloud_range_;
+  Eigen::Vector4f crop_min(min_pt.x(), min_pt.y(), min_pt.z(), 1.0f);
+  Eigen::Vector4f crop_max(max_pt.x(), max_pt.y(), max_pt.z(), 1.0f);
+  if (max_pt.x() - min_pt.x() > m) {crop_max.x() -= m;}
+  if (max_pt.y() - min_pt.y() > 2 * m) {crop_min.y() += m; crop_max.y() -= m;}
+  if (max_pt.z() - min_pt.z() > m) {crop_min.z() += m;}
+
   pcl::CropBox<PointT> cropBox;
-  cropBox.setMin(Eigen::Vector4f(min_pt.x()                           , min_pt.y() + noise_point_cloud_range_, min_pt.z() + noise_point_cloud_range_, 1.0));
-  cropBox.setMax(Eigen::Vector4f(max_pt.x() - noise_point_cloud_range_, max_pt.y() - noise_point_cloud_range_, max_pt.z()                           , 1.0));
+  cropBox.setMin(crop_min);
+  cropBox.setMax(crop_max);
   cropBox.setInputCloud(point_cloud_bbox_base);
   cropBox.filter(*point_cloud_bbox_base);
+  if (point_cloud_bbox_base->points.empty()) {*point_cloud_bbox_base = *best_cluster;}
 
+  // compute3DCentroid leaves the output unset on an empty cloud
   Eigen::Vector4f xyz_centroid;
-  pcl::compute3DCentroid(*point_cloud_bbox_base, xyz_centroid);
+  if (pcl::compute3DCentroid(*point_cloud_bbox_base, xyz_centroid) == 0) return object_pose;
   pcl::getMinMax3D(*point_cloud_bbox_base, min_pt, max_pt);
 
   geometry_msgs::msg::Point object_point, object_rotate;
@@ -394,7 +424,7 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxClustering(
 vision_msgs::msg::Detection3D BboxTo3D::processBBoxFastShot(
       const std::shared_ptr<vision_msgs::msg::Detection2D> bbox_msg,
       const std::shared_ptr<sensor_msgs::msg::CameraInfo>  info_msg,
-      const PointCloud::Ptr& cloud_src_optical, 
+      const PixelPoint & pixel_point,
       const geometry_msgs::msg::TransformStamped& transform,
       PointCloud::Ptr& point_cloud_bbox_base) {
 
@@ -404,42 +434,30 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxFastShot(
 
   int center_x = static_cast<int>(bbox_msg->bbox.center.position.x);
   int center_y = static_cast<int>(bbox_msg->bbox.center.position.y);
-  int center_index = info_msg->width * center_y + center_x;
-  
   geometry_msgs::msg::Point object_point, object_rotate;
   bool set_tf = false;
 
   PointCloud::Ptr single_pt_optical(new PointCloud());
-  single_pt_optical->header.frame_id = cloud_src_optical->header.frame_id;
 
-  if ((0 <= center_index) && (center_index < static_cast<int>(cloud_src_optical->points.size()))) {
-    const auto& pt = cloud_src_optical->points[center_index];
-    if (isRealisticPoint(pt)) {
-      single_pt_optical->points.push_back(pt);
-      set_tf = true;
-    }
-  }
+  // Candidates in order: the center, then the centers of a 3x3 grid over the box
+  auto add_candidate = [&](int u, int v) {
+    PointT pt;
+    if (pixel_point(u, v, pt)) {single_pt_optical->points.push_back(pt);}
+  };
+  add_candidate(center_x, center_y);
 
   int width = static_cast<int>(bbox_msg->bbox.size_x);
   int height = static_cast<int>(bbox_msg->bbox.size_y);
-  
-  for (int row = 0; row < 3 && !set_tf; row++) {
-    for (int col = 0; col < 3 && !set_tf; col++) {
+
+  for (int row = 0; row < 3; row++) {
+    for (int col = 0; col < 3; col++) {
       int sub_center_x = center_x - width / 2 + (col * width / 3) + width / 6;
       int sub_center_y = center_y - height / 2 + (row * height / 3) + height / 6;
-      int sub_index = info_msg->width * sub_center_y + sub_center_x;
-
-      if (sub_index >= 0 && sub_index < static_cast<int>(cloud_src_optical->points.size())) {
-        const auto& pt = cloud_src_optical->points[sub_index];
-        if (isRealisticPoint(pt)) {
-          single_pt_optical->points.push_back(pt);
-          set_tf = true;
-        }
-      }
+      add_candidate(sub_center_x, sub_center_y);
     }
   }
 
-  if (set_tf) {
+  if (!single_pt_optical->points.empty()) {
     single_pt_optical->width = single_pt_optical->points.size();
     single_pt_optical->height = 1;
     single_pt_optical->is_dense = true;
@@ -447,6 +465,17 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxFastShot(
     pcl_ros::transformPointCloud(*single_pt_optical, *point_cloud_bbox_base, transform);
     point_cloud_bbox_base->header.frame_id = base_frame_name_;
 
+    // Keep the first candidate inside the clipping box
+    auto & pts = point_cloud_bbox_base->points;
+    auto first = std::find_if(pts.begin(), pts.end(), [this](const PointT& p) {return isInClipBox(p);});
+    if (first != pts.end()) {
+      pts = {*first};
+      point_cloud_bbox_base->width = 1;
+      set_tf = true;
+    }
+  }
+
+  if (set_tf) {
     object_point.x = point_cloud_bbox_base->points[0].x;
     object_point.y = point_cloud_bbox_base->points[0].y;
     object_point.z = point_cloud_bbox_base->points[0].z;
@@ -473,124 +502,65 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxFastShot(
   return object_pose;
 }
 
-vision_msgs::msg::Detection3D BboxTo3D::processBBoxDepthImage(
-      const std::shared_ptr<vision_msgs::msg::Detection2D> bbox_msg,
-      const std::shared_ptr<sensor_msgs::msg::CameraInfo>  info_msg,
-      const std::shared_ptr<sensor_msgs::msg::Image>       img_msg, 
-      PointCloud::Ptr& point_cloud_bbox) {
-
-  vision_msgs::msg::Detection3D object_pose;
-  object_pose.header = info_msg->header;
-  object_pose.header.frame_id = base_frame_name_;
-
-  int bytes_per_pixel = img_msg->step / img_msg->width;
-  int center_x = static_cast<int>(bbox_msg->bbox.center.position.x);
-  int center_y = static_cast<int>(bbox_msg->bbox.center.position.y);
-  int center_index = img_msg->step * center_y + center_x * bytes_per_pixel;
-
-  geometry_msgs::msg::Point object_point, object_rotate;
-  bool set_tf = false;
-
-  if ((0 <= center_index) && (center_index < static_cast<int>(img_msg->data.size()))) {
-    if (img_msg->encoding == sensor_msgs::image_encodings::TYPE_32FC1) {
-      const float* data = reinterpret_cast<const float*>(&img_msg->data[center_index]);
-      object_point.z = *data;
-    } else if (img_msg->encoding == sensor_msgs::image_encodings::TYPE_16UC1) {
-      const uint16_t* data = reinterpret_cast<const uint16_t*>(&img_msg->data[center_index]);
-      object_point.z = static_cast<float>(*data) / 1000.;
-    } else if (img_msg->encoding == sensor_msgs::image_encodings::TYPE_32SC1) {
-      const int32_t* data = reinterpret_cast<const int32_t*>(&img_msg->data[center_index]);
-      object_point.z = static_cast<float>(*data) / 1000.;
-    } else {
-      RCLCPP_ERROR(this->get_logger(), "Unsupported image encoding: %s", img_msg->encoding.c_str());
-      return object_pose;
-    }
-    if (std::isfinite(object_point.z)) {
-      double fx = info_msg->k[0];
-      double fy = info_msg->k[4];
-      double cx = info_msg->k[2];
-      double cy = info_msg->k[5];
-
-      PointT pt_check;
-      pt_check.z = object_point.z;
-      pt_check.x = (center_x - cx) * object_point.z / fx;
-      pt_check.y = (center_y - cy) * object_point.z / fy;
-
-      if (isRealisticPoint(pt_check)) {
-        object_point.x = pt_check.x;
-        object_point.y = pt_check.y;
-        set_tf = true;
-      }
-    }
-  }
-
-  if (set_tf) {
-    double fx = info_msg->k[0];
-    double fy = info_msg->k[4];
-    double cx = info_msg->k[2];
-    double cy = info_msg->k[5];
-
-    object_point.x = (center_x - cx) * object_point.z / fx;
-    object_point.y = (center_y - cy) * object_point.z / fy;
-
-    geometry_msgs::msg::PointStamped object_point_stamped;
-    object_point_stamped.header = info_msg->header;
-    object_point_stamped.point = object_point;
-
-    try {
-      tfBuffer_->transform(object_point_stamped, object_point_stamped, base_frame_name_);
-      object_point = object_point_stamped.point;
-    } catch (tf2::TransformException &ex) {set_tf = false;}
-  }
-
-  if (set_tf) {
-    geometry_msgs::msg::Pose obj_pose;
-    obj_pose.position = object_point;
-    obj_pose.orientation = get_quat_from_euler(object_rotate);
-
-    PointT pt;
-    pt.x = obj_pose.position.x; pt.y = obj_pose.position.y; pt.z = obj_pose.position.z;
-    point_cloud_bbox->points.push_back(pt);
-    
-    point_cloud_bbox->width = point_cloud_bbox->points.size();
-    point_cloud_bbox->height = 1;
-    point_cloud_bbox->is_dense = true;
-
-    vision_msgs::msg::ObjectHypothesisWithPose ohwp;
-    ohwp.hypothesis.class_id = bbox_msg->results[0].hypothesis.class_id;
-    ohwp.hypothesis.score = bbox_msg->results[0].hypothesis.score;
-    ohwp.pose.pose = obj_pose;
-    ohwp.pose.covariance = bbox_msg->results[0].pose.covariance;
-    
-    object_pose.results.push_back(ohwp);
-    object_pose.bbox.center = obj_pose;
-    object_pose.bbox.size.x = 2*noise_point_cloud_range_;
-    object_pose.bbox.size.y = 2*noise_point_cloud_range_;
-    object_pose.bbox.size.z = 2*noise_point_cloud_range_;
-    object_pose.id = bbox_msg->id;
-    publishObjectTf(obj_pose, bbox_msg->id);
-  }
-
-  return object_pose;
-}
-
 void BboxTo3D::callback_BBoxPointCloud(
     const std::shared_ptr<vision_msgs::msg::Detection2DArray> bbox_msg,
     const std::shared_ptr<sensor_msgs::msg::PointCloud2>      pcl_msg,
     const std::shared_ptr<sensor_msgs::msg::CameraInfo>       info_msg) {
 
-  PointCloud::Ptr cloud_src_optical(new PointCloud());
-  pcl::fromROSMsg(*pcl_msg, *cloud_src_optical);
+  const std::string grid = pixelGridMismatch(bbox_msg->header.frame_id, pcl_msg->header.frame_id,
+    pcl_msg->width, pcl_msg->height, *info_msg);
+  if (!grid.empty()) {RCLCPP_WARN_ONCE(this->get_logger(), "Pixel lookups may hit the wrong points: %s", grid.c_str());}
+  PointCloud::Ptr cloud(new PointCloud());
+  pcl::fromROSMsg(*pcl_msg, *cloud);
+
+  const PixelPoint pixel_point = [&](int u, int v, PointT & pt) {
+    const int i = pixelIndex(u, v, info_msg->width, info_msg->height);
+    if (i < 0 || i >= static_cast<int>(cloud->points.size())) {return false;}
+    pt = cloud->points[i];
+    return isValidOpticalPoint(pt);
+  };
+  processDetections(bbox_msg, info_msg, pcl_msg->header, pixel_point);
+}
+
+void BboxTo3D::callback_BBoxDepthImage(
+    const std::shared_ptr<vision_msgs::msg::Detection2DArray> bbox_msg,
+    const std::shared_ptr<sensor_msgs::msg::Image>            img_msg,
+    const std::shared_ptr<sensor_msgs::msg::CameraInfo>       info_msg) {
+
+  const std::string grid = pixelGridMismatch(bbox_msg->header.frame_id, img_msg->header.frame_id,
+    img_msg->width, img_msg->height, *info_msg);
+  if (!grid.empty()) {RCLCPP_WARN_ONCE(this->get_logger(), "Pixel lookups may hit the wrong points: %s", grid.c_str());}
+  if (depthBytesPerPixel(img_msg->encoding) == 0) {
+    RCLCPP_ERROR_ONCE(this->get_logger(), "Unsupported depth image encoding: %s", img_msg->encoding.c_str());
+    return;
+  }
+
+  const double fx = info_msg->k[0], fy = info_msg->k[4], cx = info_msg->k[2], cy = info_msg->k[5];
+  const PixelPoint pixel_point = [&](int u, int v, PointT & pt) {
+    const float z = depthAt(*img_msg, u, v);  // NaN outside the image, 0 without depth
+    pt = PointT((u - cx) * z / fx, (v - cy) * z / fy, z);
+    return isValidOpticalPoint(pt);
+  };
+  processDetections(bbox_msg, info_msg, info_msg->header, pixel_point);
+}
+
+void BboxTo3D::processDetections(
+    const std::shared_ptr<vision_msgs::msg::Detection2DArray> bbox_msg,
+    const std::shared_ptr<sensor_msgs::msg::CameraInfo>       info_msg,
+    const std_msgs::msg::Header &                             src_header,
+    const PixelPoint &                                        pixel_point) {
 
   geometry_msgs::msg::TransformStamped transformStamped;
   try {
     transformStamped = tfBuffer_->lookupTransform(
-      base_frame_name_, pcl_msg->header.frame_id, 
-      pcl_msg->header.stamp, rclcpp::Duration::from_seconds(0.1));
+      base_frame_name_, src_header.frame_id,
+      src_header.stamp, rclcpp::Duration::from_seconds(0.1));
   } catch (tf2::TransformException &ex) {
     RCLCPP_WARN(this->get_logger(), "TF Error: %s", ex.what());
     return;
   }
+
+  const bool fast = positioning_detection_mode_ == "point_cloud_fast" || positioning_detection_mode_ == "depth_image_fast";
 
   vision_msgs::msg::Detection3DArray object_pose_array;
   object_pose_array.header = bbox_msg->header;
@@ -603,69 +573,13 @@ void BboxTo3D::callback_BBoxPointCloud(
 
   for (size_t i = 0; i < bbox_msg->detections.size(); i++) {
     auto detection = std::make_shared<vision_msgs::msg::Detection2D>(bbox_msg->detections[i]);
-
     detection->id = generateObjectId(detection->results[0].hypothesis.class_id, i);
 
     point_cloud_bbox->clear();
-    vision_msgs::msg::Detection3D object_pose;
-    
-    // Process Clustering
-    if (positioning_detection_mode_ == "point_cloud") {
-      object_pose = processBBoxClustering(detection, info_msg, cloud_src_optical, transformStamped, point_cloud_bbox);
-    } else if (positioning_detection_mode_ == "fast_point") {
-      object_pose = processBBoxFastShot(detection, info_msg, cloud_src_optical, transformStamped, point_cloud_bbox);
-    }
 
-    if (!object_pose.results.empty()) {
-      object_pose_array.detections.push_back(object_pose);
-      *combined_cloud += *point_cloud_bbox;
-    }
-  }
-
-  // Publish the combined point cloud of all detected objects for debugging
-  if (pub_debug_cloud_->get_subscription_count() > 0) {
-    combined_cloud->width = combined_cloud->points.size();
-    combined_cloud->height = 1;
-    combined_cloud->is_dense = true;
-
-    sensor_msgs::msg::PointCloud2 combined_cloud_msg;
-    pcl::toROSMsg(*combined_cloud, combined_cloud_msg);
-    combined_cloud_msg.header = info_msg->header;
-    combined_cloud_msg.header.frame_id = base_frame_name_;
-    
-    pub_debug_cloud_->publish(combined_cloud_msg);
-  }
-  
-  pub_obj_poses_->publish(object_pose_array);
-}
-
-void BboxTo3D::callback_BBoxDepthImage(
-    const std::shared_ptr<vision_msgs::msg::Detection2DArray> bbox_msg,
-    const std::shared_ptr<sensor_msgs::msg::Image>            img_msg,
-    const std::shared_ptr<sensor_msgs::msg::CameraInfo>       info_msg) {
-
-  if (!tfBuffer_->canTransform(base_frame_name_, info_msg->header.frame_id, info_msg->header.stamp)) return;
-
-  vision_msgs::msg::Detection3DArray object_pose_array;
-  object_pose_array.header = info_msg->header;
-  object_pose_array.header.frame_id = base_frame_name_;
-
-  PointCloud::Ptr combined_cloud(new PointCloud());
-  combined_cloud->header.frame_id = base_frame_name_;
-
-  PointCloud::Ptr point_cloud_bbox(new PointCloud());
-
-  for (size_t i = 0; i < bbox_msg->detections.size(); i++) {
-    auto detection = std::make_shared<vision_msgs::msg::Detection2D>(bbox_msg->detections[i]);
-    detection->id = generateObjectId(detection->results[0].hypothesis.class_id, i);
-
-    point_cloud_bbox->clear();
-    point_cloud_bbox->header.frame_id = base_frame_name_;
-
-    vision_msgs::msg::Detection3D object_pose;
-    if (positioning_detection_mode_ == "depth_image") {
-      object_pose = processBBoxDepthImage(detection, info_msg, img_msg, point_cloud_bbox);
-    }
+    const vision_msgs::msg::Detection3D object_pose = fast ?
+      processBBoxFastShot(detection, info_msg, pixel_point, transformStamped, point_cloud_bbox) :
+      processBBoxClustering(detection, info_msg, pixel_point, transformStamped, point_cloud_bbox);
 
     if (!object_pose.results.empty()) {
       object_pose_array.detections.push_back(object_pose);
