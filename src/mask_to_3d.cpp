@@ -1,6 +1,7 @@
 #include "image_to_position/mask_to_3d.hpp"
 
 #include <algorithm>
+#include <vector>
 #include <cmath>
 
 #include <pcl_conversions/pcl_conversions.h>
@@ -53,9 +54,15 @@ CallbackReturn MaskTo3D::on_configure(const rclcpp_lifecycle::State &)
   depth_topic_name_ = this->get_parameter("depth_image_topic_name").as_string();
   info_topic_name_ = this->get_parameter("info_topic_name").as_string();
   positioning_detection_mode_ = this->get_parameter("positioning_detection_mode").as_string();
-  if (positioning_detection_mode_ != "point_cloud" && positioning_detection_mode_ != "depth_image") {
-    RCLCPP_ERROR(this->get_logger(), "Invalid positioning_detection_mode: %s (point_cloud or depth_image)",
-      positioning_detection_mode_.c_str());
+  if (positioning_detection_mode_ == "fast_point") {  // old name, kept so existing configs still run
+    RCLCPP_WARN(this->get_logger(), "positioning_detection_mode 'fast_point' is deprecated; use 'point_cloud_fast'");
+    positioning_detection_mode_ = "point_cloud_fast";
+  }
+  if (positioning_detection_mode_ != "point_cloud" && positioning_detection_mode_ != "depth_image" &&
+    positioning_detection_mode_ != "point_cloud_fast" && positioning_detection_mode_ != "depth_image_fast")
+  {
+    RCLCPP_ERROR(this->get_logger(), "Invalid positioning_detection_mode: %s "
+      "(point_cloud, depth_image, point_cloud_fast or depth_image_fast)", positioning_detection_mode_.c_str());
     return CallbackReturn::FAILURE;
   }
 
@@ -136,7 +143,7 @@ CallbackReturn MaskTo3D::on_activate(const rclcpp_lifecycle::State &)
   sub_info_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::CameraInfo,
       rclcpp_lifecycle::LifecycleNode>>(this, info_topic_name_, sensor_qos, sub_options);
 
-  if (positioning_detection_mode_ == "depth_image") {
+  if (positioning_detection_mode_ == "depth_image" || positioning_detection_mode_ == "depth_image_fast") {
     sub_img_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::Image,
         rclcpp_lifecycle::LifecycleNode>>(this, depth_topic_name_, sensor_qos, sub_options);
     sync_depth_image_ = std::make_shared<message_filters::Synchronizer<MaskDepthSyncPolicy>>(
@@ -323,9 +330,11 @@ void MaskTo3D::processMasks(
     filterCloud(*mask_cloud_base, [this](const PointT & p) {return isInClipBox(p);});
     if (mask_cloud_base->points.empty()) {continue;}
 
-    // Process Clustering
-    vision_msgs::msg::Detection3D object_pose = processMaskClustering(mask, info_msg,
-        mask_cloud_base);
+    const bool fast = positioning_detection_mode_ == "point_cloud_fast" ||
+      positioning_detection_mode_ == "depth_image_fast";
+    vision_msgs::msg::Detection3D object_pose = fast ?
+      processMaskFast(mask, info_msg, mask_cloud_base) :
+      processMaskClustering(mask, info_msg, mask_cloud_base);
 
     if (!object_pose.results.empty()) {
       object_pose_array.detections.push_back(object_pose);
@@ -347,6 +356,46 @@ void MaskTo3D::processMasks(
   }
 
   pub_obj_poses_->publish(object_pose_array);
+}
+
+// Per-axis median of the mask points: no voxel filter or clustering, so faster, but points of the
+// mask that bleed onto the background are not removed; the size is a point's, as in the other fast modes
+vision_msgs::msg::Detection3D MaskTo3D::processMaskFast(
+  const sobits_interfaces::msg::DetectMask & mask,
+  const std::shared_ptr<sensor_msgs::msg::CameraInfo> & info_msg,
+  const PointCloud::Ptr & mask_cloud)
+{
+  vision_msgs::msg::Detection3D object_pose;
+  object_pose.header = info_msg->header;
+  object_pose.header.frame_id = base_frame_name_;
+  if (mask_cloud->points.empty()) {return object_pose;}
+
+  auto median = [&](float PointT::* axis) {
+    std::vector<float> v;
+    v.reserve(mask_cloud->points.size());
+    for (const auto & p : mask_cloud->points) {v.push_back(p.*axis);}
+    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+    return v[v.size() / 2];
+  };
+
+  geometry_msgs::msg::Pose obj_pose;
+  obj_pose.position.x = median(&PointT::x);
+  obj_pose.position.y = median(&PointT::y);
+  obj_pose.position.z = median(&PointT::z);
+  obj_pose.orientation.w = 1.0;
+
+  if (!mask.results.empty()) {
+    object_pose.results.push_back(mask.results[0]);
+  }
+  object_pose.bbox.center = obj_pose;
+  object_pose.bbox.size.x = 2 * noise_point_cloud_range_;
+  object_pose.bbox.size.y = 2 * noise_point_cloud_range_;
+  object_pose.bbox.size.z = 2 * noise_point_cloud_range_;
+  object_pose.id = mask.results.empty() ? "" : mask.results[0].hypothesis.class_id + "_" +
+    mask.instance_id;
+
+  publishObjectTf(obj_pose, object_pose.id);
+  return object_pose;
 }
 
 vision_msgs::msg::Detection3D MaskTo3D::processMaskClustering(

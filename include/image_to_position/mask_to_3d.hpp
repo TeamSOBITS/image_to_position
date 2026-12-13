@@ -71,6 +71,10 @@ private:
     const std_msgs::msg::Header & src_header,
     const std::shared_ptr<sensor_msgs::msg::CameraInfo> & info_msg,
     const MaskPointExtractor & extract_points);
+  vision_msgs::msg::Detection3D processMaskFast(
+    const sobits_interfaces::msg::DetectMask& mask,
+    const std::shared_ptr<sensor_msgs::msg::CameraInfo>& info_msg,
+    const PointCloud::Ptr& mask_cloud);
   vision_msgs::msg::Detection3D processMaskClustering(
     const sobits_interfaces::msg::DetectMask& mask,
     const std::shared_ptr<sensor_msgs::msg::CameraInfo>& info_msg,

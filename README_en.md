@@ -86,6 +86,20 @@ ros2 lifecycle set /bbox_to_3d activate
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 
+### Positioning modes
+The mode sets two things: where the depth comes from, and how each detection becomes one 3D position.
+
+| | `point_cloud` / `depth_image` | `point_cloud_fast` / `depth_image_fast` |
+|---|---|---|
+| `bbox_to_3d` | Euclidean clusters of the box's points; the cluster nearest the median-depth point of the box's central third. Size = that cluster's extent | One point: the box centre, else the first valid point of a 3x3 grid over the box. Size = `2 * noise_point_cloud_range` |
+| `keypoint_to_3d` | The median-depth point of a `keypoint_patch_size` patch around each keypoint | The keypoint pixel itself |
+| `mask_to_3d` | The largest Euclidean cluster of the mask's points; its centroid. Size = that cluster's extent | Per-axis median of the mask's points, no clustering. Size = `2 * noise_point_cloud_range` |
+
+- **Fast modes are cheaper** (no voxel filter or clustering), but less robust. In `bbox_to_3d`, a box whose centre sees the background or has no depth gives a wrong point or none. In `mask_to_3d`, mask pixels that bleed onto the background shift the position a little.
+- **Keypoints over depth holes:** in all keypoint modes, if under half of the patch has depth, the patch grows (doubling, up to 4x the `keypoint_patch_size` radius).
+- **Keypoints are pixels:** a keypoint whose pixel sees something behind the body part gives that point; no mode can tell.
+- **`point_cloud` vs `depth_image`:** same results when the cloud is on the image's pixel grid. With a RealSense, use `depth_image` with the aligned depth: the driver's ordered cloud is on the depth sensor's grid, a few cm off.
+
 ## Parameter Configuration (Spatial Clipping)
 For improved performance, you should setup your configuration files located in the folder [config](./config/).
 
@@ -108,10 +122,10 @@ For improved performance, you should setup your configuration files located in t
   At that time, the position is obtained by classifying the point cloud as well as the distance of the object.
 
 - `positioning_detection_mode`:\
-  How pixels are turned into 3D points: `point_cloud` (default) or `depth_image`; `bbox_to_3d` and `keypoint_to_3d` also have `point_cloud_fast` and `depth_image_fast`.\
+  Where the depth comes from: `point_cloud` (default) or `depth_image`, each with a `_fast` variant.\
   `point_cloud` looks pixels up in an organized cloud, so the cloud must be on the same pixel grid as the detector's image.\
   `depth_image` back-projects pixels with a depth image and its camera info.\
-  In `bbox_to_3d`, `point_cloud` and `depth_image` cluster the points in the box; `point_cloud_fast` and `depth_image_fast` take one point: the box centre, or the first valid point of a 3x3 grid over the box (`fast_point` is the deprecated name of `point_cloud_fast`). In `keypoint_to_3d`, the fast modes use the keypoint pixel itself instead of the median of a `keypoint_patch_size` patch.\
+  All three nodes accept `point_cloud_fast` and `depth_image_fast` too; see [Positioning modes](#positioning-modes). `fast_point` is the deprecated name of `point_cloud_fast`.\
   For a RealSense, use `aligned_depth_to_color/image_raw` with `color/camera_info` so that both match the color image the detector sees.
 
 - `depth_image_topic_name`:\
