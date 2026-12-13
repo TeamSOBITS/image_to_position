@@ -1,5 +1,8 @@
 #include "image_to_position/bbox_to_3d.hpp"
 
+#include <algorithm>
+#include <vector>
+
 #include <pcl_conversions/pcl_conversions.h>
 #include <pcl_ros/transforms.hpp>
 #include <pcl/common/impl/centroid.hpp>
@@ -239,17 +242,22 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxClustering(
   int center_x = static_cast<int>(bbox_msg->bbox.center.position.x);
   int center_y = static_cast<int>(bbox_msg->bbox.center.position.y);
   PointCloud::Ptr point_cloud_bbox_optical(new PointCloud());
+  std::vector<PointT> central;  // points in the box's central third
   PointT pt;
-  if (!pixel_point(center_x, center_y, pt)) return object_pose;
-  point_cloud_bbox_optical->points.push_back(pt);
 
   int width  = static_cast<int>(bbox_msg->bbox.size_x);
   int height = static_cast<int>(bbox_msg->bbox.size_y);
   double theta = bbox_msg->bbox.center.theta;
-  
+
+  if (pixel_point(center_x, center_y, pt)) {
+    point_cloud_bbox_optical->points.push_back(pt);
+    central.push_back(pt);
+  }
+
   for (int iy = 0; iy <= height / 2; iy++) {
     for (int ix = 0; ix <= width / 2; ix++) {
       if (ix == 0 && iy == 0) continue;
+      const bool in_central = ix <= width / 6 && iy <= height / 6;
       
       int dx = ix * std::cos(theta) - iy * std::sin(theta);
       int dy = iy * std::cos(theta) + ix * std::sin(theta);
@@ -268,12 +276,20 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxClustering(
         int h = center_y + off.second;
         if (pixel_point(w, h, pt)) {
           point_cloud_bbox_optical->points.push_back(pt);
+          if (in_central) {central.push_back(pt);}
         }
       }
     }
   }
 
   if (point_cloud_bbox_optical->points.empty()) return object_pose;
+
+  // Pick the cluster against the median-depth point of the central third (or of the whole box), so
+  // a depth hole or a patch of background at the exact centre does not decide it
+  if (central.empty()) {central.assign(point_cloud_bbox_optical->points.begin(), point_cloud_bbox_optical->points.end());}
+  auto mid = central.begin() + central.size() / 2;
+  std::nth_element(central.begin(), mid, central.end(), [](const PointT& a, const PointT& b) {return a.z < b.z;});
+  point_cloud_bbox_optical->points.insert(point_cloud_bbox_optical->points.begin(), *mid);
 
   point_cloud_bbox_optical->width = point_cloud_bbox_optical->points.size();
   point_cloud_bbox_optical->height = 1;
@@ -286,7 +302,7 @@ vision_msgs::msg::Detection3D BboxTo3D::processBBoxClustering(
   point_cloud_bbox_base->height = 1;
   point_cloud_bbox_base->is_dense = true;
 
-  // Store the transformed center point to use as a distance reference
+  // The reference point (first) after the transform
   PointT reference_center = point_cloud_bbox_base->points[0];
   if (!isInClipBox(reference_center)) return object_pose;
   filterCloud(*point_cloud_bbox_base, [this](const PointT& p) {return isInClipBox(p);});
