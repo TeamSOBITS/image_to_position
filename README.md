@@ -85,6 +85,20 @@ ros2 lifecycle set /bbox_to_3d activate
 <p align="right">(<a href="#readme-top">上に戻る</a>)</p>
 
 
+### 測位モード
+モードは，深度の取得元と，各検出を1つの3次元位置にする方法の2つを決めます．
+
+| | `point_cloud` / `depth_image` | `point_cloud_fast` / `depth_image_fast` |
+|---|---|---|
+| `bbox_to_3d` | BBox内の点をユークリッドクラスタリングし，BBox中央1/3の深度中央値の点に最も近いクラスタを選択．サイズはそのクラスタの範囲 | 1点のみ：BBox中心，無効ならBBox上の3x3格子の最初の有効点．サイズは `2 * noise_point_cloud_range` |
+| `keypoint_to_3d` | 各キーポイント周りの `keypoint_patch_size` パッチで深度が中央値の点 | キーポイントの画素そのもの |
+| `mask_to_3d` | マスク内の点の最大ユークリッドクラスタの重心．サイズはそのクラスタの範囲 | マスク内の点の軸ごとの中央値（クラスタリングなし）．サイズは `2 * noise_point_cloud_range` |
+
+- **高速モードは軽量**（ボクセルフィルタ・クラスタリングなし）ですが頑健性は低くなります．`bbox_to_3d` ではBBox中心が背景を見ている，または深度がない場合，誤った点になるか出力されません．`mask_to_3d` では背景にはみ出したマスク画素により位置が少しずれます．
+- **深度の欠損上のキーポイント**：全キーポイントモードで，パッチの半分未満にしか深度がない場合，パッチを拡大します（2倍ずつ，`keypoint_patch_size` の半径の4倍まで）．
+- **キーポイントは画素**：キーポイントの画素が体の部位の奥を見ている場合はその点になります．どのモードでも判別できません．
+- **`point_cloud` と `depth_image`**：点群が画像と同じ画素グリッドなら同じ結果です．RealSenseでは整列深度と `depth_image` を使用してください．ドライバの整列点群は深度センサのグリッド上にあり，数cmずれます．
+
 ### パラメータ設定 (Spatial Clipping)
 点群処理の最適化のため、PCLの設定を行います。[config](./config/)フォルダにあるyamlファイルを編集してください。
 
@@ -107,9 +121,10 @@ ros2 lifecycle set /bbox_to_3d activate
   そのとき，物体の距離感とともに点群のクラス分けを行い位置を取得します．
 
 - `positioning_detection_mode`:\
-  画素を3次元座標に変換する方法です．`point_cloud`（デフォルト．`bbox_to_3d` は `fast_point` も可）または `depth_image` を指定します．\
+  深度の取得元です．`point_cloud`（デフォルト）または `depth_image` を指定し，それぞれに `_fast` 版があります．\
   `point_cloud` は整列点群を画素で参照するため，点群が検出器の画像と同じ画素グリッドである必要があります．\
-  `depth_image` は深度画像とそのカメラ情報で画素を逆投影します．
+  `depth_image` は深度画像とそのカメラ情報で画素を逆投影します．\
+  3ノードとも `point_cloud_fast`・`depth_image_fast` も指定できます（[測位モード](#測位モード)を参照）．`fast_point` は `point_cloud_fast` の旧名（非推奨）です．\
   RealSenseでは，検出器が見るカラー画像と一致するよう `aligned_depth_to_color/image_raw` と `color/camera_info` を使用してください．
 
 - `depth_image_topic_name`:\

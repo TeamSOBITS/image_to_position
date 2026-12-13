@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
 #include <rclcpp_lifecycle/lifecycle_publisher.hpp>
@@ -48,6 +50,8 @@ public:
 private:
   using PointT = pcl::PointXYZ;
   using PointCloud = pcl::PointCloud<PointT>;
+  // Optical point of detection pixel (u, v) from the depth source; false if it has none
+  using PixelPoint = std::function<bool(int u, int v, PointT & pt)>;
   using BBoxesCloudSyncPolicy = message_filters::sync_policies::ApproximateTime<
     vision_msgs::msg::Detection2DArray, sensor_msgs::msg::PointCloud2, sensor_msgs::msg::CameraInfo>;
   using BBoxesDepthSyncPolicy = message_filters::sync_policies::ApproximateTime<
@@ -65,25 +69,25 @@ private:
     const std::shared_ptr<sensor_msgs::msg::CameraInfo> info_msg);
 
   // Processing Methods
+  void processDetections(
+    const std::shared_ptr<vision_msgs::msg::Detection2DArray> bbox_msg,
+    const std::shared_ptr<sensor_msgs::msg::CameraInfo> info_msg,
+    const std_msgs::msg::Header & src_header,
+    const PixelPoint & pixel_point);
+
   vision_msgs::msg::Detection3D processBBoxClustering(
     const std::shared_ptr<vision_msgs::msg::Detection2D> bbox_msg,
     const std::shared_ptr<sensor_msgs::msg::CameraInfo> info_msg,
-    const PointCloud::Ptr& cloud_src_optical, 
+    const PixelPoint & pixel_point,
     const geometry_msgs::msg::TransformStamped& transform,
     PointCloud::Ptr& point_cloud_bbox_base);
 
   vision_msgs::msg::Detection3D processBBoxFastShot(
     const std::shared_ptr<vision_msgs::msg::Detection2D> bbox_msg,
     const std::shared_ptr<sensor_msgs::msg::CameraInfo> info_msg,
-    const PointCloud::Ptr& cloud_src_optical, 
+    const PixelPoint & pixel_point,
     const geometry_msgs::msg::TransformStamped& transform,
     PointCloud::Ptr& point_cloud_bbox_base);
-
-  vision_msgs::msg::Detection3D processBBoxDepthImage(
-    const std::shared_ptr<vision_msgs::msg::Detection2D> bbox_msg,
-    const std::shared_ptr<sensor_msgs::msg::CameraInfo> info_msg,
-    const std::shared_ptr<sensor_msgs::msg::Image> img_msg, 
-    PointCloud::Ptr& point_cloud_bbox);
 
   // Helpers
   std::string generateObjectId(const std::string& base_id, size_t index) const;

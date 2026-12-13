@@ -7,7 +7,7 @@
     info_topic_name: "head_camera/color/camera_info" # point_cloud mode: the cloud's own camera_info
 
     # Options
-    positioning_detection_mode: "depth_image" # Options: "point_cloud", "depth_image"
+    positioning_detection_mode: "depth_image" # cluster the mask: "point_cloud", "depth_image"; median, no clustering: "point_cloud_fast", "depth_image_fast"
     # enable_id: false (TODO)
 
     # Clipping box in base_frame_name (base_footprint: x forward, y left, z up) [m]

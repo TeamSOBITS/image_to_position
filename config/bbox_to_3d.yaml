@@ -7,7 +7,7 @@
     info_topic_name: "head_camera/color/camera_info" # point_cloud mode: the cloud's own camera_info
 
     # Options
-    positioning_detection_mode: "depth_image" # Options: "point_cloud", "fast_point", "depth_image"
+    positioning_detection_mode: "depth_image" # cluster the box: "point_cloud", "depth_image"; one point: "point_cloud_fast", "depth_image_fast"
     enable_id: false
     enable_auto_rotation: false
 
