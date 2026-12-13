@@ -123,16 +123,18 @@ For improved performance, you should setup your configuration files located in t
   It is referenced to see the relationship between the image and the point cloud.
 
 - `x_min`, `x_max`, `y_min`, `y_max`, `z_min`, `z_max`:\
-  Define the valid spatial range in the camera optical frame (in meters). This ignores background noise (walls, floors) and drastically improves processing speed.
+  Valid range in `base_frame_name` (in meters), applied after the points are transformed (e.g. `base_footprint`: x forward, y left, z up). Points outside it, such as walls or the floor, are ignored.
 
 - `cluster_tolerance`:\
   This is a threshold value that determines how close a group of points is considered to be the same object.\
   When a point cloud is flown into the BoundingBox, it is classified as a single object if the point cloud hits the object and is within the threshold.
-  Therefore, if the threshold is too large, the search area for each point cloud will increase and processing will become slower.
+  Therefore, if the threshold is too large, the search area for each point cloud will increase and processing will become slower.\
+  Clustering runs on the voxel-filtered cloud, so values below 2 x `voxel_leaf_size` are raised to it (smaller values split objects into fragments).
 
 - `min_clusterSize`:\
   This is a threshold value that determines how many or fewer points should be rejected from the object point cloud.\
-  When a point cloud is classified, if the number of points is less than or equal to this threshold, it is considered as noise and rejected.
+  When a point cloud is classified, if the number of points is less than or equal to this threshold, it is considered as noise and rejected.\
+  Points are counted after voxel filtering (one per `voxel_leaf_size` cube), so keep it small: 100 voxels of 5 mm is a 25 cm² surface.
 
 - `max_lusterSize`:\
   Threshold for how many or more point clouds should be rejected from the object's point cloud.\
@@ -143,6 +145,16 @@ For improved performance, you should setup your configuration files located in t
   After extracting the object from the classified point cloud, the point cloud is further cut in the x, y, and z directions by this value, including the floor, back wall, and left and right walls.
   In this way, the point cloud can be reduced to a point cloud that covers only a small portion of the object.
   However, be careful not to increase the value too much, as this will remove many points from the object.
+
+- `qos_overrides` (subscriber QoS):\
+  Detections (boxes, masks, keypoints) are subscribed reliable with depth 10, and the cloud, depth image and camera info best effort.\
+  Change them per topic with the standard ROS 2 QoS overrides, using the fully resolved topic name, e.g. for a detector that publishes best effort:
+  ```yaml
+  qos_overrides:
+    /sam3_ros/object_masks:
+      subscription:
+        reliability: best_effort
+  ```
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

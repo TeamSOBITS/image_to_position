@@ -50,6 +50,13 @@ inline float depthAt(const sensor_msgs::msg::Image & img, int u, int v)
   return z;
 }
 
+// Index of pixel (u, v) in a row-major width x height grid; -1 outside it, so u never wraps a row
+inline int pixelIndex(int u, int v, uint32_t width, uint32_t height)
+{
+  if (u < 0 || v < 0 || u >= static_cast<int>(width) || v >= static_cast<int>(height)) {return -1;}
+  return v * static_cast<int>(width) + u;
+}
+
 // Why detection pixel (u, v) would not be pixel (u, v) of the depth source; empty if it is.
 // Detections carry the detector image's frame (sam3_ros and yolo_ros copy the image header).
 inline std::string pixelGridMismatch(
