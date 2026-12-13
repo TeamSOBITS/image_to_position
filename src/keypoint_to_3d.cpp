@@ -56,6 +56,10 @@ CallbackReturn KeypointTo3D::on_configure(const rclcpp_lifecycle::State &)
   z_max_ = this->get_parameter("z_max").as_double();
 
   positioning_detection_mode_ = this->get_parameter("positioning_detection_mode").as_string();
+  if (positioning_detection_mode_ == "fast_point") {  // old name, kept so existing configs still run
+    RCLCPP_WARN(this->get_logger(), "positioning_detection_mode 'fast_point' is deprecated; use 'point_cloud_fast'");
+    positioning_detection_mode_ = "point_cloud_fast";
+  }
   keypoint_patch_size_ = this->get_parameter("keypoint_patch_size").as_int();
 
   enable_id_ = this->get_parameter("enable_id").as_bool();
@@ -101,12 +105,12 @@ CallbackReturn KeypointTo3D::on_activate(const rclcpp_lifecycle::State &)
   sub_key_2d_array_ = std::make_shared<message_filters::Subscriber<sobits_interfaces::msg::KeyPointArray, rclcpp_lifecycle::LifecycleNode>>(this, keypoint_2d_topic_name_, detectionQos(), sub_options);
   sub_info_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::CameraInfo, rclcpp_lifecycle::LifecycleNode>>(this, info_topic_name_, sensor_qos, sub_options);
 
-  if (positioning_detection_mode_ == "point_cloud") {
+  if (positioning_detection_mode_ == "point_cloud" || positioning_detection_mode_ == "point_cloud_fast") {
     sub_pcl_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::PointCloud2, rclcpp_lifecycle::LifecycleNode>>(this, cloud_topic_name_, sensor_qos, sub_options);
     sync_point_cloud_ = std::make_shared<message_filters::Synchronizer<KeysCloudSyncPolicy>>(
       KeysCloudSyncPolicy(200), *sub_key_2d_array_, *sub_pcl_, *sub_info_);
     sync_point_cloud_->registerCallback(&KeypointTo3D::callback_KeyPointCloud, this);
-  } else if (positioning_detection_mode_ == "depth_image") {
+  } else if (positioning_detection_mode_ == "depth_image" || positioning_detection_mode_ == "depth_image_fast") {
     sub_img_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::Image, rclcpp_lifecycle::LifecycleNode>>(this, depth_topic_name_, sensor_qos, sub_options);
     sync_depth_image_ = std::make_shared<message_filters::Synchronizer<KeysDepthSyncPolicy>>(
       KeysDepthSyncPolicy(200), *sub_key_2d_array_, *sub_img_, *sub_info_);
@@ -208,7 +212,10 @@ void KeypointTo3D::processKeysTo3D(
   PointCloud::Ptr debug_optical_cloud(new PointCloud());
   debug_optical_cloud->header.frame_id = info_msg->header.frame_id;
 
-  int patch_radius = keypoint_patch_size_ / 2;
+  // Fast modes read the keypoint pixel itself instead of the patch median
+  const bool fast = positioning_detection_mode_ == "point_cloud_fast" || positioning_detection_mode_ == "depth_image_fast";
+  const int patch_size = fast ? 1 : keypoint_patch_size_;
+  int patch_radius = patch_size / 2;
 
   // Optical point of pixel (u, v) from the cloud or the depth image; false if it has none
   if (img_msg && depthBytesPerPixel(img_msg->encoding) == 0) {
@@ -217,11 +224,11 @@ void KeypointTo3D::processKeysTo3D(
   }
   const double fx = info_msg->k[0], fy = info_msg->k[4], cx = info_msg->k[2], cy = info_msg->k[5];
   auto pixel_point = [&](int u, int v, PointT & pt) {
-    if (positioning_detection_mode_ == "point_cloud" && cloud_src_optical) {
+    if (cloud_src_optical) {
       const int i = pixelIndex(u, v, info_msg->width, info_msg->height);
       if (i < 0 || i >= static_cast<int>(cloud_src_optical->points.size())) {return false;}
       pt = cloud_src_optical->points[i];
-    } else if (positioning_detection_mode_ == "depth_image" && img_msg) {
+    } else if (img_msg) {
       const float z = depthAt(*img_msg, u, v);  // NaN outside the image, 0 without depth
       pt = PointT((u - cx) * z / fx, (v - cy) * z / fy, z);
     } else {
@@ -251,11 +258,11 @@ void KeypointTo3D::processKeysTo3D(
       pt_optical.header.frame_id = info_msg->header.frame_id;
       pt_optical.header.stamp = info_msg->header.stamp;
 
-      // Grow the patch (x2, x4) while under half of it has depth, so a keypoint over a small depth
-      // hole (dark hair or cloth, shiny or clear surfaces, edges) still gets a 3D point
+      // Grow the patch (doubling, up to 4x the keypoint_patch_size radius) while under half has depth, so
+      // a keypoint over a depth hole (dark hair or cloth, shiny or clear surfaces, edges) still gets a point
       std::vector<PointT> valid_points;
-      const size_t min_valid = std::max<size_t>(1, keypoint_patch_size_ * keypoint_patch_size_ / 2);
-      for (int r = patch_radius; r <= std::max(patch_radius, 1) * 4; r = std::max(r, 1) * 2) {
+      const size_t min_valid = std::max<size_t>(1, patch_size * patch_size / 2);
+      for (int r = patch_radius; r <= std::max(keypoint_patch_size_ / 2, 1) * 4; r = std::max(r, 1) * 2) {
         valid_points.clear();
         for (int dy = -r; dy <= r; ++dy) {
           for (int dx = -r; dx <= r; ++dx) {
@@ -349,9 +356,7 @@ void KeypointTo3D::callback_KeyPointCloud(
     return;
   }
 
-  if (positioning_detection_mode_ == "point_cloud") {
-    processKeysTo3D(pose_2d_array_msg, info_msg, cloud_src_optical, nullptr, transformStamped);
-  }
+  processKeysTo3D(pose_2d_array_msg, info_msg, cloud_src_optical, nullptr, transformStamped);
 }
 
 void KeypointTo3D::callback_KeyDepthImage(
@@ -372,9 +377,7 @@ void KeypointTo3D::callback_KeyDepthImage(
     return;
   }
 
-  if (positioning_detection_mode_ == "depth_image") {
-    processKeysTo3D(pose_2d_array_msg, info_msg, nullptr, img_msg, transformStamped);
-  }
+  processKeysTo3D(pose_2d_array_msg, info_msg, nullptr, img_msg, transformStamped);
 }
 
 }  // namespace image_to_position

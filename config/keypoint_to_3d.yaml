@@ -7,7 +7,7 @@
     info_topic_name: "head_camera/color/camera_info" # point_cloud mode: the cloud's own camera_info
 
     # Options
-    positioning_detection_mode: "depth_image" # Options: "point_cloud", "depth_image"
+    positioning_detection_mode: "depth_image" # patch median: "point_cloud", "depth_image"; keypoint pixel: "point_cloud_fast", "depth_image_fast"
     enable_id: false
 
     # Clipping box in base_frame_name (base_footprint: x forward, y left, z up) [m]
@@ -19,7 +19,7 @@
     z_max: 2.0
     
     # Point Cloud Processing
-    keypoint_patch_size: 5 # median of a patch this wide [px], grown x2/x4 while under half has depth
+    keypoint_patch_size: 5 # median of a patch this wide [px], grown up to x4 while under half has depth
 
     # Subscriber QoS: detections reliable, sensors best effort. Override per resolved topic, e.g.
     # qos_overrides: {/yolo_ros/object_keypoints: {subscription: {reliability: best_effort}}}

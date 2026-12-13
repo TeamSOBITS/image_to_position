@@ -107,10 +107,10 @@ ros2 lifecycle set /bbox_to_3d activate
   そのとき，物体の距離感とともに点群のクラス分けを行い位置を取得します．
 
 - `positioning_detection_mode`:\
-  画素を3次元座標に変換する方法です．`point_cloud`（デフォルト）または `depth_image` を指定します（`bbox_to_3d` は `point_cloud_fast`・`depth_image_fast` も可）．\
+  画素を3次元座標に変換する方法です．`point_cloud`（デフォルト）または `depth_image` を指定します（`bbox_to_3d` と `keypoint_to_3d` は `point_cloud_fast`・`depth_image_fast` も可）．\
   `point_cloud` は整列点群を画素で参照するため，点群が検出器の画像と同じ画素グリッドである必要があります．\
   `depth_image` は深度画像とそのカメラ情報で画素を逆投影します．\
-  `bbox_to_3d` では `point_cloud` と `depth_image` はBBox内の点をクラスタリングし，`point_cloud_fast` と `depth_image_fast` は1点のみ使用します（BBox中心，無効ならBBox上の3x3格子の最初の有効点）．`fast_point` は `point_cloud_fast` の旧名（非推奨）です．\
+  `bbox_to_3d` では `point_cloud` と `depth_image` はBBox内の点をクラスタリングし，`point_cloud_fast` と `depth_image_fast` は1点のみ使用します（BBox中心，無効ならBBox上の3x3格子の最初の有効点）．`fast_point` は `point_cloud_fast` の旧名（非推奨）です．`keypoint_to_3d` の高速モードは `keypoint_patch_size` のパッチの中央値ではなくキーポイントの画素そのものを使用します．\
   RealSenseでは，検出器が見るカラー画像と一致するよう `aligned_depth_to_color/image_raw` と `color/camera_info` を使用してください．
 
 - `depth_image_topic_name`:\
