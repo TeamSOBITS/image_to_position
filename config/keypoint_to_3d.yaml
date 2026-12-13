@@ -19,7 +19,7 @@
     z_max: 2.0
     
     # Point Cloud Processing
-    keypoint_patch_size: 5
+    keypoint_patch_size: 5 # median of a patch this wide [px], grown x2/x4 while under half has depth
 
     # Subscriber QoS: detections reliable, sensors best effort. Override per resolved topic, e.g.
     # qos_overrides: {/yolo_ros/object_keypoints: {subscription: {reliability: best_effort}}}

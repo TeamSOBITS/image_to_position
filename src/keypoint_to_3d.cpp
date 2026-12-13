@@ -210,6 +210,26 @@ void KeypointTo3D::processKeysTo3D(
 
   int patch_radius = keypoint_patch_size_ / 2;
 
+  // Optical point of pixel (u, v) from the cloud or the depth image; false if it has none
+  if (img_msg && depthBytesPerPixel(img_msg->encoding) == 0) {
+    RCLCPP_ERROR(this->get_logger(), "Unsupported image encoding: %s", img_msg->encoding.c_str());
+    return;
+  }
+  const double fx = info_msg->k[0], fy = info_msg->k[4], cx = info_msg->k[2], cy = info_msg->k[5];
+  auto pixel_point = [&](int u, int v, PointT & pt) {
+    if (positioning_detection_mode_ == "point_cloud" && cloud_src_optical) {
+      const int i = pixelIndex(u, v, info_msg->width, info_msg->height);
+      if (i < 0 || i >= static_cast<int>(cloud_src_optical->points.size())) {return false;}
+      pt = cloud_src_optical->points[i];
+    } else if (positioning_detection_mode_ == "depth_image" && img_msg) {
+      const float z = depthAt(*img_msg, u, v);  // NaN outside the image, 0 without depth
+      pt = PointT((u - cx) * z / fx, (v - cy) * z / fy, z);
+    } else {
+      return false;
+    }
+    return isValidOpticalPoint(pt);
+  };
+
   for (size_t human_id = 0; human_id < pose_2d_array_msg->key_points_array.size(); human_id++) {
     sobits_interfaces::msg::KeyPoint pose_2d = pose_2d_array_msg->key_points_array[human_id];
     if (pose_2d.key_points.size() != pose_2d.key_names.size()) continue;
@@ -231,52 +251,19 @@ void KeypointTo3D::processKeysTo3D(
       pt_optical.header.frame_id = info_msg->header.frame_id;
       pt_optical.header.stamp = info_msg->header.stamp;
 
+      // Grow the patch (x2, x4) while under half of it has depth, so a keypoint over a small depth
+      // hole (dark hair or cloth, shiny or clear surfaces, edges) still gets a 3D point
       std::vector<PointT> valid_points;
-
-      if (positioning_detection_mode_ == "point_cloud" && cloud_src_optical) {
-        for (int dy = -patch_radius; dy <= patch_radius; ++dy) {
-          for (int dx = -patch_radius; dx <= patch_radius; ++dx) {
-            int nx = point_x + dx;
-            int ny = point_y + dy;
-            if (nx >= 0 && nx < static_cast<int>(info_msg->width) && ny >= 0 && ny < static_cast<int>(info_msg->height)) {
-              int n_index = ny * info_msg->width + nx;
-              if (n_index < static_cast<int>(cloud_src_optical->points.size())) {
-                const auto& pt = cloud_src_optical->points[n_index];
-                if (isValidOpticalPoint(pt)) {
-                  valid_points.push_back(pt);
-                }
-              }
-            }
+      const size_t min_valid = std::max<size_t>(1, keypoint_patch_size_ * keypoint_patch_size_ / 2);
+      for (int r = patch_radius; r <= std::max(patch_radius, 1) * 4; r = std::max(r, 1) * 2) {
+        valid_points.clear();
+        for (int dy = -r; dy <= r; ++dy) {
+          for (int dx = -r; dx <= r; ++dx) {
+            PointT pt;
+            if (pixel_point(point_x + dx, point_y + dy, pt)) {valid_points.push_back(pt);}
           }
         }
-      } else if (positioning_detection_mode_ == "depth_image" && img_msg) {
-        double fx = info_msg->k[0];
-        double fy = info_msg->k[4];
-        double cx = info_msg->k[2];
-        double cy = info_msg->k[5];
-        if (depthBytesPerPixel(img_msg->encoding) == 0) {
-          RCLCPP_ERROR(this->get_logger(), "Unsupported image encoding: %s", img_msg->encoding.c_str());
-          return;
-        }
-
-        for (int dy = -patch_radius; dy <= patch_radius; ++dy) {
-          for (int dx = -patch_radius; dx <= patch_radius; ++dx) {
-            int nx = point_x + dx;
-            int ny = point_y + dy;
-            const float d = depthAt(*img_msg, nx, ny);  // NaN outside the image
-            const bool valid = std::isfinite(d) && d > 0.01f;
-
-            if (valid) {
-              PointT pt_check;
-              pt_check.z = d;
-              pt_check.x = (nx - cx) * d / fx;
-              pt_check.y = (ny - cy) * d / fy;
-              if (isValidOpticalPoint(pt_check)) {
-                valid_points.push_back(pt_check);
-              }
-            }
-          }
-        }
+        if (valid_points.size() >= min_valid) {break;}
       }
 
       if (!valid_points.empty()) {
