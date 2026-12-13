@@ -108,10 +108,10 @@ For improved performance, you should setup your configuration files located in t
   At that time, the position is obtained by classifying the point cloud as well as the distance of the object.
 
 - `positioning_detection_mode`:\
-  How pixels are turned into 3D points: `point_cloud` (default; `bbox_to_3d` also has `fast_point`) or `depth_image`.\
+  How pixels are turned into 3D points: `point_cloud` (default) or `depth_image`; `bbox_to_3d` also has `point_cloud_fast` and `depth_image_fast`.\
   `point_cloud` looks pixels up in an organized cloud, so the cloud must be on the same pixel grid as the detector's image.\
   `depth_image` back-projects pixels with a depth image and its camera info.\
-  In `bbox_to_3d`, `point_cloud` and `depth_image` cluster the points in the box; `fast_point` (cloud) and `depth_image_fast` (depth image) take one point: the box centre, or the first valid point of a 3x3 grid over the box.\
+  In `bbox_to_3d`, `point_cloud` and `depth_image` cluster the points in the box; `point_cloud_fast` and `depth_image_fast` take one point: the box centre, or the first valid point of a 3x3 grid over the box (`fast_point` is the deprecated name of `point_cloud_fast`).\
   For a RealSense, use `aligned_depth_to_color/image_raw` with `color/camera_info` so that both match the color image the detector sees.
 
 - `depth_image_topic_name`:\

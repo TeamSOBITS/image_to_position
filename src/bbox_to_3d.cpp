@@ -68,6 +68,10 @@ CallbackReturn BboxTo3D::on_configure(const rclcpp_lifecycle::State &)
   max_cluster_size_ = this->get_parameter("max_cluster_size").as_int();
   noise_point_cloud_range_ = this->get_parameter("noise_point_cloud_range").as_double();
   positioning_detection_mode_ = this->get_parameter("positioning_detection_mode").as_string();
+  if (positioning_detection_mode_ == "fast_point") {  // old name, kept so existing configs still run
+    RCLCPP_WARN(this->get_logger(), "positioning_detection_mode 'fast_point' is deprecated; use 'point_cloud_fast'");
+    positioning_detection_mode_ = "point_cloud_fast";
+  }
   voxel_leaf_size_ = this->get_parameter("voxel_leaf_size").as_double();
 
   // Voxel centres sit about one leaf apart, so a tolerance at or below it splits objects into fragments
@@ -135,7 +139,7 @@ CallbackReturn BboxTo3D::on_activate(const rclcpp_lifecycle::State &)
   sub_bboxes_ = std::make_shared<message_filters::Subscriber<vision_msgs::msg::Detection2DArray, rclcpp_lifecycle::LifecycleNode>>(this, bbox_topic_name_, detectionQos(), sub_options);
   sub_info_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::CameraInfo, rclcpp_lifecycle::LifecycleNode>>(this, info_topic_name_, sensor_qos, sub_options);
 
-  if (positioning_detection_mode_ == "point_cloud" || positioning_detection_mode_ == "fast_point") {
+  if (positioning_detection_mode_ == "point_cloud" || positioning_detection_mode_ == "point_cloud_fast") {
     sub_pcl_ = std::make_shared<message_filters::Subscriber<sensor_msgs::msg::PointCloud2, rclcpp_lifecycle::LifecycleNode>>(this, cloud_topic_name_, sensor_qos, sub_options);
     sync_point_cloud_ = std::make_shared<message_filters::Synchronizer<BBoxesCloudSyncPolicy>>(
       BBoxesCloudSyncPolicy(200), *sub_bboxes_, *sub_pcl_, *sub_info_);
@@ -556,7 +560,7 @@ void BboxTo3D::processDetections(
     return;
   }
 
-  const bool fast = positioning_detection_mode_ == "fast_point" || positioning_detection_mode_ == "depth_image_fast";
+  const bool fast = positioning_detection_mode_ == "point_cloud_fast" || positioning_detection_mode_ == "depth_image_fast";
 
   vision_msgs::msg::Detection3DArray object_pose_array;
   object_pose_array.header = bbox_msg->header;
