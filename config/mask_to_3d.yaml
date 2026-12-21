@@ -2,7 +2,7 @@
   ros__parameters:
     base_frame_name: "base_footprint"
     mask_topic_name: "sam3_ros/object_masks"
-    cloud_topic_name: "head_camera/depth/color/points" # point_cloud mode only
+    cloud_topic_name: "head_camera/depth/points" # point_cloud mode only
     depth_image_topic_name: "head_camera/aligned_depth_to_color/image_raw" # depth on the color pixel grid
     info_topic_name: "head_camera/color/camera_info" # point_cloud mode: the cloud's own camera_info
 
