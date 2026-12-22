@@ -86,6 +86,20 @@ ros2 lifecycle set /bbox_to_3d activate
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 
+### Positioning modes
+The mode sets two things: where the depth comes from, and how each detection becomes one 3D position.
+
+| | `point_cloud` / `depth_image` | `point_cloud_fast` / `depth_image_fast` |
+|---|---|---|
+| `bbox_to_3d` | Euclidean clusters of the box's points; the cluster nearest the median-depth point of the box's central third. Size = that cluster's extent | One point: the box centre, else the first valid point of a 3x3 grid over the box. Size = `2 * noise_point_cloud_range` |
+| `keypoint_to_3d` | The median-depth point of a `keypoint_patch_size` patch around each keypoint | The keypoint pixel itself |
+| `mask_to_3d` | The largest Euclidean cluster of the mask's points; its centroid. Size = that cluster's extent | Per-axis median of the mask's points, no clustering. Size = `2 * noise_point_cloud_range` |
+
+- **Fast modes are cheaper** (no voxel filter or clustering), but less robust. In `bbox_to_3d`, a box whose centre sees the background or has no depth gives a wrong point or none. In `mask_to_3d`, mask pixels that bleed onto the background shift the position a little.
+- **Keypoints over depth holes:** in all keypoint modes, if under half of the patch has depth, the patch grows (doubling, up to 4x the `keypoint_patch_size` radius).
+- **Keypoints are pixels:** a keypoint whose pixel sees something behind the body part gives that point; no mode can tell.
+- **`point_cloud` vs `depth_image`:** same results when the cloud is on the image's pixel grid. With a RealSense, use `depth_image` with the aligned depth: the driver's ordered cloud is on the depth sensor's grid, a few cm off.
+
 ## Parameter Configuration (Spatial Clipping)
 For improved performance, you should setup your configuration files located in the folder [config](./config/).
 
@@ -107,22 +121,35 @@ For improved performance, you should setup your configuration files located in t
   Based on the information in the BoundingBox, a point cloud is flown to the area.
   At that time, the position is obtained by classifying the point cloud as well as the distance of the object.
 
+- `positioning_detection_mode`:\
+  Where the depth comes from: `point_cloud` (default) or `depth_image`, each with a `_fast` variant.\
+  `point_cloud` looks pixels up in an organized cloud, so the cloud must be on the same pixel grid as the detector's image.\
+  `depth_image` back-projects pixels with a depth image and its camera info.\
+  All three nodes accept `point_cloud_fast` and `depth_image_fast` too; see [Positioning modes](#positioning-modes). `fast_point` is the deprecated name of `point_cloud_fast`.\
+  For a RealSense, use `aligned_depth_to_color/image_raw` with `color/camera_info` so that both match the color image the detector sees.
+
+- `depth_image_topic_name`:\
+  Depth image (sensor_msgs/Image, `16UC1` or `32SC1` in mm, `32FC1` in m) used in `depth_image` mode.\
+  Set `info_topic_name` to the camera info of the same image.
+
 - `img_topic_name`:\
   img_topic_name is the topic name of the image for which this image recognition is performed.\
   Specifically, it specifies the name of the topic on which messages of type sensor_msgs/Image are flying.\
   It is referenced to see the relationship between the image and the point cloud.
 
 - `x_min`, `x_max`, `y_min`, `y_max`, `z_min`, `z_max`:\
-  Define the valid spatial range in the camera optical frame (in meters). This ignores background noise (walls, floors) and drastically improves processing speed.
+  Valid range in `base_frame_name` (in meters), applied after the points are transformed (e.g. `base_footprint`: x forward, y left, z up). Points outside it, such as walls or the floor, are ignored.
 
 - `cluster_tolerance`:\
   This is a threshold value that determines how close a group of points is considered to be the same object.\
   When a point cloud is flown into the BoundingBox, it is classified as a single object if the point cloud hits the object and is within the threshold.
-  Therefore, if the threshold is too large, the search area for each point cloud will increase and processing will become slower.
+  Therefore, if the threshold is too large, the search area for each point cloud will increase and processing will become slower.\
+  Clustering runs on the voxel-filtered cloud, so values below 2 x `voxel_leaf_size` are raised to it (smaller values split objects into fragments).
 
 - `min_clusterSize`:\
   This is a threshold value that determines how many or fewer points should be rejected from the object point cloud.\
-  When a point cloud is classified, if the number of points is less than or equal to this threshold, it is considered as noise and rejected.
+  When a point cloud is classified, if the number of points is less than or equal to this threshold, it is considered as noise and rejected.\
+  Points are counted after voxel filtering (one per `voxel_leaf_size` cube), so keep it small: 100 voxels of 5 mm is a 25 cm² surface.
 
 - `max_lusterSize`:\
   Threshold for how many or more point clouds should be rejected from the object's point cloud.\
@@ -133,6 +160,16 @@ For improved performance, you should setup your configuration files located in t
   After extracting the object from the classified point cloud, the point cloud is further cut in the x, y, and z directions by this value, including the floor, back wall, and left and right walls.
   In this way, the point cloud can be reduced to a point cloud that covers only a small portion of the object.
   However, be careful not to increase the value too much, as this will remove many points from the object.
+
+- `qos_overrides` (subscriber QoS):\
+  Detections (boxes, masks, keypoints) are subscribed reliable with depth 10, and the cloud, depth image and camera info best effort.\
+  Change them per topic with the standard ROS 2 QoS overrides, using the fully resolved topic name, e.g. for a detector that publishes best effort:
+  ```yaml
+  qos_overrides:
+    /sam3_ros/object_masks:
+      subscription:
+        reliability: best_effort
+  ```
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

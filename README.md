@@ -85,6 +85,20 @@ ros2 lifecycle set /bbox_to_3d activate
 <p align="right">(<a href="#readme-top">上に戻る</a>)</p>
 
 
+### 測位モード
+モードは，深度の取得元と，各検出を1つの3次元位置にする方法の2つを決めます．
+
+| | `point_cloud` / `depth_image` | `point_cloud_fast` / `depth_image_fast` |
+|---|---|---|
+| `bbox_to_3d` | BBox内の点をユークリッドクラスタリングし，BBox中央1/3の深度中央値の点に最も近いクラスタを選択．サイズはそのクラスタの範囲 | 1点のみ：BBox中心，無効ならBBox上の3x3格子の最初の有効点．サイズは `2 * noise_point_cloud_range` |
+| `keypoint_to_3d` | 各キーポイント周りの `keypoint_patch_size` パッチで深度が中央値の点 | キーポイントの画素そのもの |
+| `mask_to_3d` | マスク内の点の最大ユークリッドクラスタの重心．サイズはそのクラスタの範囲 | マスク内の点の軸ごとの中央値（クラスタリングなし）．サイズは `2 * noise_point_cloud_range` |
+
+- **高速モードは軽量**（ボクセルフィルタ・クラスタリングなし）ですが頑健性は低くなります．`bbox_to_3d` ではBBox中心が背景を見ている，または深度がない場合，誤った点になるか出力されません．`mask_to_3d` では背景にはみ出したマスク画素により位置が少しずれます．
+- **深度の欠損上のキーポイント**：全キーポイントモードで，パッチの半分未満にしか深度がない場合，パッチを拡大します（2倍ずつ，`keypoint_patch_size` の半径の4倍まで）．
+- **キーポイントは画素**：キーポイントの画素が体の部位の奥を見ている場合はその点になります．どのモードでも判別できません．
+- **`point_cloud` と `depth_image`**：点群が画像と同じ画素グリッドなら同じ結果です．RealSenseでは整列深度と `depth_image` を使用してください．ドライバの整列点群は深度センサのグリッド上にあり，数cmずれます．
+
 ### パラメータ設定 (Spatial Clipping)
 点群処理の最適化のため、PCLの設定を行います。[config](./config/)フォルダにあるyamlファイルを編集してください。
 
@@ -106,22 +120,35 @@ ros2 lifecycle set /bbox_to_3d activate
   BoundingBoxの情報から，その領域に点群を飛ばします．
   そのとき，物体の距離感とともに点群のクラス分けを行い位置を取得します．
 
+- `positioning_detection_mode`:\
+  深度の取得元です．`point_cloud`（デフォルト）または `depth_image` を指定し，それぞれに `_fast` 版があります．\
+  `point_cloud` は整列点群を画素で参照するため，点群が検出器の画像と同じ画素グリッドである必要があります．\
+  `depth_image` は深度画像とそのカメラ情報で画素を逆投影します．\
+  3ノードとも `point_cloud_fast`・`depth_image_fast` も指定できます（[測位モード](#測位モード)を参照）．`fast_point` は `point_cloud_fast` の旧名（非推奨）です．\
+  RealSenseでは，検出器が見るカラー画像と一致するよう `aligned_depth_to_color/image_raw` と `color/camera_info` を使用してください．
+
+- `depth_image_topic_name`:\
+  `depth_image` モードで使用する深度画像（sensor_msgs/Image，`16UC1`・`32SC1` [mm] または `32FC1` [m]）です．\
+  `info_topic_name` には同じ画像のカメラ情報を指定してください．
+
 - `img_topic_name`:\
   img_topic_nameはこの画像認識をしている画像のトピック名です．\
   具体的には，sensor_msgs/Image型のメッセージが飛んでいるトピック名を指定する．\
   画像と点群の関係を見るために参照している．
 
 - `x_min`, `x_max`, `y_min`, `y_max`, `z_min`, `z_max`:\
-  光学フレームにおける有効な空間範囲をメートル単位で指定します。これにより、不要な背景を除去し処理を高速化します。
+  `base_frame_name` における有効な空間範囲をメートル単位で指定します（座標変換後に適用．例：`base_footprint` では x 前方，y 左，z 上）．範囲外の点（壁や床など）は無視されます．
 
 - `cluster_tolerance`:\
   どの程度離れた点群までは同一の物体とみなすかのしきい値です．\
   BoundingBox内に点群を飛ばした場合に，対象物に点群があたり，しきい値いないにある点群を1物体とみなしクラス分けを行います．
-  そのため，あまり大きくすると点群1つ1つの探索範囲が広がり処理が遅くなってしまいます．
+  そのため，あまり大きくすると点群1つ1つの探索範囲が広がり処理が遅くなってしまいます．\
+  クラスタリングはボクセル化後の点群で行うため，`voxel_leaf_size` の2倍未満の値は2倍に引き上げられます（小さいと物体が分断されるため）．
 
 - `min_clusterSize`:\
   どの程度の数以下の点群の集まりは対象物の点群から棄却するかのしきい値です．\
-  点群をクラス分けした際に，この数以下の点群数だったらノイズとみなし棄却します．
+  点群をクラス分けした際に，この数以下の点群数だったらノイズとみなし棄却します．\
+  点数はボクセル化後（`voxel_leaf_size` の立方体ごとに1点）で数えるため，小さめにしてください（5 mm ボクセル100個は25 cm²の面）．
 
 - `max_clusterSize`:\
   どの程度の数以上の点群の集まりは対象物の点群から棄却するかのしきい値です．\
@@ -142,6 +169,16 @@ ros2 lifecycle set /bbox_to_3d activate
   `true` にすると，点群の重心とバウンディングボックスの各軸方向の広がりを比較し，物体の向きを自動推定してTFの回転に反映します．\
   X方向の広がりがZ方向より大きい場合はY軸方向に90°回転，Y方向の広がりがZ方向より大きい場合はX軸に-90°・Y軸に90°回転します．\
   `false` の場合は回転なし（identity）となります．
+
+- `qos_overrides` (サブスクライバのQoS):\
+  検出結果（BBox・マスク・キーポイント）は reliable・depth 10，点群・深度画像・camera info は best effort で購読します．\
+  ROS 2 標準の QoS override で，完全なトピック名ごとに変更できます（例: best effort で配信する検出器の場合）．
+  ```yaml
+  qos_overrides:
+    /sam3_ros/object_masks:
+      subscription:
+        reliability: best_effort
+  ```
 
 <p align="right">(<a href="#readme-top">上に戻る</a>)</p>
 
